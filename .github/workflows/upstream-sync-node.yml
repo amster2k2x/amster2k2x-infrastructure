@@ -1,0 +1,55 @@
+name: Upstream sync + build + deploy prod (remnawave-node)
+
+on:
+  schedule:
+    - cron: '25 5 * * 6'   # Saturday 05:25 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  sync-remnawave-node:
+    runs-on: ubuntu-latest
+    outputs:
+      synced: ${{ steps.sync.outputs.has_new_commits }}
+    steps:
+      - name: Checkout sync-fork action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/actions
+          persist-credentials: false
+
+      - name: Sync remnawave-node fork with upstream
+        id: sync
+        uses: ./.github/actions/sync-fork
+        with:
+          upstream_repo: remnawave/node
+          target_repo: amster2k2x/remnawave-node
+          token: ${{ secrets.PAT_TOKEN }}
+
+  build-remnawave-node:
+    needs: sync-remnawave-node
+    if: |
+      needs.sync-remnawave-node.outputs.synced == 'true' ||
+      github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+      packages: write
+      security-events: write
+    uses: ./.github/workflows/build-and-push-rw-node.yml
+    secrets: inherit
+
+  deploy-prod-nodes:
+    needs: build-remnawave-node
+    if: needs.build-remnawave-node.result == 'success'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/deploy-prod-nodes.yml
+    with:
+      image_tag: ${{ needs.build-remnawave-node.outputs.version }}
+    secrets: inherit

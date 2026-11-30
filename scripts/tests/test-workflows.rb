@@ -255,6 +255,124 @@ if panel_data
   check_local_uses_and_checkout('upstream-sync-panel.yml', panel_data)
 end
 
+# 4. upstream-sync-sub.yml
+sub_raw, sub_data = load_workflow('upstream-sync-sub.yml')
+if sub_data
+  on_cfg = workflow_on(sub_data)
+  assert_equal([{ 'cron' => '15 5 * * 6' }], on_cfg['schedule'], 'upstream-sync-sub.yml schedule')
+  assert(on_cfg.key?('workflow_dispatch'), 'upstream-sync-sub.yml must enable workflow_dispatch')
+  assert(
+    on_cfg.dig('workflow_dispatch', 'inputs', 'service').nil?,
+    'upstream-sync-sub.yml workflow_dispatch must not have service input'
+  )
+  assert_equal(
+    { 'group' => '${{ github.workflow }}', 'cancel-in-progress' => false },
+    sub_data['concurrency'],
+    'upstream-sync-sub.yml concurrency'
+  )
+
+  jobs = sub_data['jobs'] || {}
+
+  sync_sub = jobs.dig('sync-subscription-page', 'steps')&.find { |s| s['uses'] == './.github/actions/sync-fork' }
+  assert(!sync_sub.nil?, 'upstream-sync-sub.yml sync-subscription-page must use ./.github/actions/sync-fork')
+  if sync_sub
+    assert_equal(
+      'remnawave/subscription-page',
+      sync_sub.dig('with', 'upstream_repo'),
+      'sync-subscription-page upstream_repo'
+    )
+    assert_equal(
+      'amster2k2x/remnawave-subscription-page',
+      sync_sub.dig('with', 'target_repo'),
+      'sync-subscription-page target_repo'
+    )
+  end
+
+  build_sub = jobs['build-subscription-page'] || {}
+  assert_equal(
+    './.github/workflows/build-and-push-rw-subscription-page.yml',
+    build_sub['uses'],
+    'build-subscription-page uses'
+  )
+
+  deploy_prod_sub = jobs['deploy-prod-sub'] || {}
+  assert_equal('./.github/workflows/deploy-prod-sub.yml', deploy_prod_sub['uses'], 'sub deploy-prod-sub uses')
+  assert_equal(
+    ['build-subscription-page'],
+    Array(deploy_prod_sub['needs']),
+    'sub deploy-prod-sub needs'
+  )
+  assert_equal(
+    '${{ needs.build-subscription-page.outputs.version }}',
+    deploy_prod_sub.dig('with', 'image_tag'),
+    'sub deploy-prod-sub image_tag'
+  )
+
+  assert(
+    !sub_raw.include?('deploy-test.yml'),
+    'upstream-sync-sub.yml must not reference deploy-test.yml'
+  )
+
+  check_local_uses_and_checkout('upstream-sync-sub.yml', sub_data)
+end
+
+# 5. upstream-sync-node.yml
+node_raw, node_data = load_workflow('upstream-sync-node.yml')
+if node_data
+  on_cfg = workflow_on(node_data)
+  assert_equal([{ 'cron' => '25 5 * * 6' }], on_cfg['schedule'], 'upstream-sync-node.yml schedule')
+  assert(on_cfg.key?('workflow_dispatch'), 'upstream-sync-node.yml must enable workflow_dispatch')
+  assert(
+    on_cfg.dig('workflow_dispatch', 'inputs', 'service').nil?,
+    'upstream-sync-node.yml workflow_dispatch must not have service input'
+  )
+  assert_equal(
+    { 'group' => '${{ github.workflow }}', 'cancel-in-progress' => false },
+    node_data['concurrency'],
+    'upstream-sync-node.yml concurrency'
+  )
+
+  jobs = node_data['jobs'] || {}
+
+  sync_node = jobs.dig('sync-remnawave-node', 'steps')&.find { |s| s['uses'] == './.github/actions/sync-fork' }
+  assert(!sync_node.nil?, 'upstream-sync-node.yml sync-remnawave-node must use ./.github/actions/sync-fork')
+  if sync_node
+    assert_equal('remnawave/node', sync_node.dig('with', 'upstream_repo'), 'sync-remnawave-node upstream_repo')
+    assert_equal(
+      'amster2k2x/remnawave-node',
+      sync_node.dig('with', 'target_repo'),
+      'sync-remnawave-node target_repo'
+    )
+  end
+
+  build_node = jobs['build-remnawave-node'] || {}
+  assert_equal(
+    './.github/workflows/build-and-push-rw-node.yml',
+    build_node['uses'],
+    'build-remnawave-node uses'
+  )
+
+  deploy_prod_nodes = jobs['deploy-prod-nodes'] || {}
+  assert_equal('./.github/workflows/deploy-prod-nodes.yml', deploy_prod_nodes['uses'], 'node deploy-prod-nodes uses')
+  assert_equal(
+    ['build-remnawave-node'],
+    Array(deploy_prod_nodes['needs']),
+    'node deploy-prod-nodes needs'
+  )
+  assert_equal(
+    '${{ needs.build-remnawave-node.outputs.version }}',
+    deploy_prod_nodes.dig('with', 'image_tag'),
+    'node deploy-prod-nodes image_tag'
+  )
+
+  assert(
+    !node_raw.include?('deploy-test.yml'),
+    'upstream-sync-node.yml must not reference deploy-test.yml'
+  )
+
+  check_local_uses_and_checkout('upstream-sync-node.yml', node_data)
+end
+
 if $failures.empty?
   puts 'ALL WORKFLOW TESTS PASSED'
   exit 0
