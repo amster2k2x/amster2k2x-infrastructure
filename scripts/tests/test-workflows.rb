@@ -528,6 +528,12 @@ readme_content = ROOT.join('README.md').read
   )
 end
 
+assert(
+  readme_content.include?('Canary node fleet deploy (1 → 2 → 9 across 12 nodes)') &&
+    !readme_content.include?('Sequential node fleet deploy'),
+  'README.md must document deploy-prod-nodes.yml as canary (not Sequential node fleet deploy)'
+)
+
 if $failures.empty?
   puts 'ALL WORKFLOW TESTS PASSED'
   exit 0

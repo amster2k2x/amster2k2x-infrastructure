@@ -1,6 +1,6 @@
 # Amster2k2x CI/CD Infrastructure
 
-> Fully automated build → test → deploy pipeline for the Amster2k2x VPN service (VLESS/Trojan/X-Ray), replacing manual SSH deploys across 11+ VPS servers with a single reusable GitHub Actions pipeline and ephemeral AWS test infrastructure.
+> Fully automated build → test → deploy pipeline for the Amster2k2x VPN service (VLESS/Trojan/X-Ray), replacing manual SSH deploys across 14+ VPS servers with a single reusable GitHub Actions pipeline and ephemeral AWS test infrastructure.
 
 ---
 
@@ -27,7 +27,7 @@ Amster2k2x is a commercial VPN service built on the Remnawave + Bedolaga ecosyst
 GitHub push → Build + Scan → GHCR/DockerHub
            → AWS ECS Fargate (ephemeral smoke/ui tests)
            → VPS blue-green deploy (production)
-           → VPN node fleet rolling deploy (production)
+           → VPN node fleet canary deploy (production)
 ```
 
 **What this eliminates:** manual SSH sessions, config drift, undocumented deploys, no rollback path.
@@ -44,7 +44,7 @@ GitHub push → Build + Scan → GHCR/DockerHub
 | Admin panel | Remnawave (backend + frontend, single baked image) |
 | Bot & MiniApp/WebApp | Bedolaga (Telegram bot worker + Cabinet frontend) |
 | Subscription portal | Remnawave subscription page for VPN clients/apps|
-| Node fleet | Remnawave node (9+ VPS servers) |
+| Node fleet | Remnawave node (12 VPS servers) |
 | Container registry | `ghcr.io/amster2k2x/` (primary), Docker Hub (secondary) |
 | Test infrastructure in AWS CLoud | AWS ECS Fargate, `eu-north-1` (ephemeral) |
 | Production infrastructure | VPS fleet, Docker Compose, blue-green deploy via SSH from Self Hosted Runner |
@@ -71,7 +71,7 @@ There is no separate "panel" image. The backend image **is** the panel.
 | `remnawave-bedolaga-cabinet` | Telegram MiniApp web frontend, cabinet UI | Bot-VPS |
 | `remnawave-frontend` | Panel frontend — builds archive only, no direct deploy | — |
 | `remnawave-backend` | Panel image — bakes in frontend archive at build time | Panel-VPS |
-| `remnawave-node` | VPN proxy node fleet | 9× Node-VPS |
+| `remnawave-node` | VPN proxy node fleet | 12× Node-VPS |
 | `remnawave-subscription-page` | User subscription management portal | Sub-VPS |
 | **`amster2k2x-infrastructure`** | **This repo — all reusable CI/CD workflows** | — |
 
@@ -112,10 +112,10 @@ There is no separate "panel" image. The backend image **is** the panel.
 └───────────────────────┬─────────────────────────────────────────┘
                         │ (panel + bot + cabinet + sub deployed)
 ┌───────────────────────▼─────────────────────────────────────────┐
-│  Stage 4 — NODE FLEET                                           │
-│  • Sequential SSH per node                                      │
-│  • docker pull → docker compose down → docker compose up        │
-│  • Health check per node before next proceeds                   │
+│  Stage 4 — NODE FLEET (Canary: 1 → 2 → 9 across 12 nodes)      │
+│  • Wave 1: auto-deploy node-01 → manual test + approval         │
+│  • Wave 2: deploy node-02..03 → manual check + approval         │
+│  • Wave 3: rolling deploy node-04..12 (max-parallel: 2)         │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
@@ -169,7 +169,7 @@ destroy-test.yml        Manual teardown
 backup-test.yml         Manual DB backup via ephemeral db-tools task
 deploy-prod-panel.yml   Blue-green VPS deploy (reusable, called per service)
 deploy-prod-bot.yml     Blue-green VPS deploy (reusable, called per service)
-deploy-prod-nodes.yml   Sequential node fleet deploy
+deploy-prod-nodes.yml   Canary node fleet deploy (1 → 2 → 9 across 12 nodes)
 deploy-prod-sub.yml     Subscription page deploy
 ```
 
@@ -594,7 +594,7 @@ Cabinet deploys **after** bot to avoid a mid-swap connection window where Cabine
 
 ## Hard Constraints
 
-**Production stays on existing VPS.** The 11+ SSH-only servers are not being replaced. AWS is used exclusively for ephemeral CI/staging compute.
+**Production stays on existing VPS.** The 14+ SSH-only servers are not being replaced. AWS is used exclusively for ephemeral CI/staging compute.
 
 **AWS is ephemeral-only.** No persistent AWS resources beyond the bootstrap layer (OIDC, state bucket, ACM cert, backup bucket). No long-lived AWS credentials — OIDC federation only.
 
