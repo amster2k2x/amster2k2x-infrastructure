@@ -1,4 +1,4 @@
-name: Deploy Nodes to Prod (rolling)
+name: Deploy Nodes to Prod (canary)
 
 on:
   workflow_dispatch:
@@ -29,18 +29,73 @@ jobs:
           format: html
           message: |
             🔄 <b>Node Fleet Deploy Started</b>
-            <b>Strategy:</b> Rolling (max-parallel: 2)
+            <b>Strategy:</b> Canary (1 → 2 → 9 across 12 nodes)
+            <b>Tag:</b> <code>${{ inputs.image_tag || 'latest' }}</code>
+            <b>Wave 1:</b> Auto-deploying <code>PROD_NODE_01_HOST</code>
+
+  deploy-canary:
+    needs: notify-start
+    runs-on: self-hosted
+    timeout-minutes: 10
+    steps:
+      - name: Install SSH key
+        uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.PROD_SSH_KEY }}
+
+      - name: Add host to known_hosts
+        run: ssh-keyscan -T 10 -H ${{ secrets.PROD_NODE_01_HOST }} >> ~/.ssh/known_hosts
+
+      - name: Deploy node-01 (canary)
+        id: deploy
+        run: |
+          ssh deploy@${{ secrets.PROD_NODE_01_HOST }} \
+            "cd /opt/remnanode && \
+             export IMAGE_TAG=${{ inputs.image_tag || 'latest' }} && \
+             docker compose pull remnanode && \
+             docker compose up -d --no-deps --force-recreate remnanode"
+
+      - name: Record result
+        if: always()
+        run: |
+          mkdir -p /tmp/node-results
+          echo "PROD_NODE_01_HOST:${{ steps.deploy.outcome }}" > /tmp/node-results/node-01.txt
+
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: node-result-node-01
+          path: /tmp/node-results/node-01.txt
+          retention-days: 1
+
+  notify-canary:
+    needs: deploy-canary
+    runs-on: ubuntu-latest
+    steps:
+      - uses: appleboy/telegram-action@68ac04bda0e0f4755e24649161566b4b6732cc83 # v1.1.2
+        with:
+          to: ${{ secrets.TELEGRAM_CHAT_ID }}
+          token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          message_thread_id: ${{ secrets.TELEGRAM_TOPIC_ID }}
+          format: html
+          message: |
+            🧪 <b>Canary Node Deployed (Wave 1/3)</b>
+            <b>Node:</b> <code>PROD_NODE_01_HOST</code>
             <b>Tag:</b> <code>${{ inputs.image_tag || 'latest' }}</code>
 
-  approve-prod:
-    needs: notify-start
-    runs-on: ubuntu-latest
-    environment: prod        # ← the ONE approval gate, fires once, before the fleet starts
-    steps:
-      - run: echo "Approved for prod node fleet deploy — tag ${{ inputs.image_tag || 'latest' }}"
+            Please test <code>node-01</code> manually, then approve <b>Wave 2</b> (<code>node-02</code>, <code>node-03</code>).
+            🔗 <a href="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}">Review &amp; Approve Wave 2</a>
 
-  deploy-node:
-    needs: approve-prod
+  approve-wave-2:
+    needs: deploy-canary
+    runs-on: ubuntu-latest
+    environment: prod-nodes-wave-2
+    steps:
+      - run: echo "Wave 2 approved by ${{ github.actor }} — deploying node-02 and node-03 (tag ${{ inputs.image_tag || 'latest' }})"
+
+  deploy-wave-2:
+    needs: approve-wave-2
     runs-on: self-hosted
     timeout-minutes: 10
     strategy:
@@ -48,26 +103,10 @@ jobs:
       max-parallel: 2
       matrix:
         include:
-          - node: node-01
-            host_secret: PROD_NODE_01_HOST
           - node: node-02
             host_secret: PROD_NODE_02_HOST
           - node: node-03
             host_secret: PROD_NODE_03_HOST
-          - node: node-04
-            host_secret: PROD_NODE_04_HOST
-          - node: node-05
-            host_secret: PROD_NODE_05_HOST
-          - node: node-06
-            host_secret: PROD_NODE_06_HOST
-          - node: node-07
-            host_secret: PROD_NODE_07_HOST
-          - node: node-08
-            host_secret: PROD_NODE_08_HOST
-          - node: node-09
-            host_secret: PROD_NODE_09_HOST
-          - node: node-10
-            host_secret: PROD_NODE_10_HOST
     steps:
       - name: Install SSH key
         uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
@@ -82,7 +121,91 @@ jobs:
         run: |
           ssh deploy@${{ secrets[matrix.host_secret] }} \
             "cd /opt/remnanode && \
-             export IMAGE_TAG=${{ inputs.image_tag }} && \
+             export IMAGE_TAG=${{ inputs.image_tag || 'latest' }} && \
+             docker compose pull remnanode && \
+             docker compose up -d --no-deps --force-recreate remnanode"
+
+      - name: Record result
+        if: always()
+        run: |
+          mkdir -p /tmp/node-results
+          echo "${{ matrix.host_secret }}:${{ steps.deploy.outcome }}" > /tmp/node-results/${{ matrix.node }}.txt
+
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: node-result-${{ matrix.node }}
+          path: /tmp/node-results/${{ matrix.node }}.txt
+          retention-days: 1
+
+  notify-wave-2:
+    needs: deploy-wave-2
+    runs-on: ubuntu-latest
+    steps:
+      - uses: appleboy/telegram-action@68ac04bda0e0f4755e24649161566b4b6732cc83 # v1.1.2
+        with:
+          to: ${{ secrets.TELEGRAM_CHAT_ID }}
+          token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          message_thread_id: ${{ secrets.TELEGRAM_TOPIC_ID }}
+          format: html
+          message: |
+            🧪 <b>Wave 2 Deployed (Wave 2/3)</b>
+            <b>Nodes:</b> <code>PROD_NODE_02_HOST</code>, <code>PROD_NODE_03_HOST</code>
+            <b>Tag:</b> <code>${{ inputs.image_tag || 'latest' }}</code>
+
+            Please verify Wave 2, then approve <b>Wave 3</b> (remaining 9 nodes: <code>node-04</code>–<code>node-12</code>).
+            🔗 <a href="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}">Review &amp; Approve Fleet</a>
+
+  approve-fleet:
+    needs: deploy-wave-2
+    runs-on: ubuntu-latest
+    environment: prod-nodes-fleet
+    steps:
+      - run: echo "Fleet rollout approved by ${{ github.actor }} — deploying node-04..node-12 (tag ${{ inputs.image_tag || 'latest' }})"
+
+  deploy-fleet:
+    needs: approve-fleet
+    runs-on: self-hosted
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - node: node-04
+            host_secret: PROD_NODE_04_HOST
+          - node: node-05
+            host_secret: PROD_NODE_05_HOST
+          - node: node-06
+            host_secret: PROD_NODE_06_HOST
+          - node: node-07
+            host_secret: PROD_NODE_07_HOST
+          - node: node-08
+            host_secret: PROD_NODE_08_HOST
+          - node: node-09
+            host_secret: PROD_NODE_09_HOST
+          - node: node-10
+            host_secret: PROD_NODE_10_HOST
+          - node: node-11
+            host_secret: PROD_NODE_11_HOST
+          - node: node-12
+            host_secret: PROD_NODE_12_HOST
+    steps:
+      - name: Install SSH key
+        uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.PROD_SSH_KEY }}
+
+      - name: Add host to known_hosts
+        run: ssh-keyscan -T 10 -H ${{ secrets[matrix.host_secret] }} >> ~/.ssh/known_hosts
+
+      - name: Deploy ${{ matrix.node }}
+        id: deploy
+        run: |
+          ssh deploy@${{ secrets[matrix.host_secret] }} \
+            "cd /opt/remnanode && \
+             export IMAGE_TAG=${{ inputs.image_tag || 'latest' }} && \
              docker compose pull remnanode && \
              docker compose up -d --no-deps --force-recreate remnanode"
 
@@ -102,11 +225,12 @@ jobs:
 
   notify-result:
     runs-on: ubuntu-latest
-    needs: deploy-node
+    needs: [deploy-canary, approve-wave-2, deploy-wave-2, approve-fleet, deploy-fleet]
     if: always()
     steps:
       - name: Download all node results
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
         with:
           path: node-results
           pattern: node-result-*
@@ -114,10 +238,17 @@ jobs:
 
       - name: Build success/failure lists
         id: summarize
+        env:
+          CANARY_RESULT: ${{ needs.deploy-canary.result }}
+          GATE_WAVE_2_RESULT: ${{ needs.approve-wave-2.result }}
+          WAVE_2_RESULT: ${{ needs.deploy-wave-2.result }}
+          GATE_FLEET_RESULT: ${{ needs.approve-fleet.result }}
+          FLEET_RESULT: ${{ needs.deploy-fleet.result }}
         run: |
           SUCCESS=""
           FAILED=""
           for f in node-results/*.txt; do
+            [ -e "$f" ] || continue
             NAME=$(cut -d: -f1 "$f")
             STATUS=$(cut -d: -f2 "$f")
             if [ "$STATUS" = "success" ]; then
@@ -131,6 +262,23 @@ jobs:
           [ -z "$SUCCESS" ] && SUCCESS="(none)"
           [ -z "$FAILED" ] && FAILED="(none)"
 
+          if [ "$CANARY_RESULT" = "failure" ] || [ "$WAVE_2_RESULT" = "failure" ] || [ "$FLEET_RESULT" = "failure" ]; then
+            HEADER="❌ <b>Node Fleet Deploy — Some Nodes Failed</b>"
+          elif [ "$GATE_WAVE_2_RESULT" = "failure" ] || [ "$GATE_WAVE_2_RESULT" = "cancelled" ] || [ "$GATE_FLEET_RESULT" = "failure" ] || [ "$GATE_FLEET_RESULT" = "cancelled" ]; then
+            HEADER="🛑 <b>Node Fleet Deploy — Stopped at Approval Gate</b>"
+          elif [ "$CANARY_RESULT" = "cancelled" ] || [ "$WAVE_2_RESULT" = "cancelled" ] || [ "$FLEET_RESULT" = "cancelled" ]; then
+            HEADER="⚠️ <b>Node Fleet Deploy — Cancelled</b>"
+          elif [ "$FLEET_RESULT" = "success" ]; then
+            HEADER="✅ <b>Node Fleet Deploy Succeeded</b>"
+          else
+            HEADER="❌ <b>Node Fleet Deploy — Incomplete</b>"
+          fi
+
+          {
+            echo "header<<EOF"
+            echo "$HEADER"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
           {
             echo "success_list<<EOF"
             echo "$SUCCESS"
@@ -149,7 +297,7 @@ jobs:
           message_thread_id: ${{ secrets.TELEGRAM_TOPIC_ID }}
           format: html
           message: |
-            ${{ contains(needs.deploy-node.result, 'failure') && '❌ <b>Node Fleet Deploy — Some Nodes Failed</b>' || '✅ <b>Node Fleet Deploy Succeeded</b>' }}
+            ${{ steps.summarize.outputs.header }}
             <b>Tag:</b> <code>${{ inputs.image_tag || 'latest' }}</code>
 
             <b>Succeeded:</b>
