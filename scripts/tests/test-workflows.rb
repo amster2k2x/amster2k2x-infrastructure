@@ -218,6 +218,14 @@ if panel_data
   )
   build_be_if = build_be['if'].to_s
   assert(
+    build_be_if.include?('!cancelled()'),
+    'build-remnawave-backend if must check !cancelled()'
+  )
+  assert(
+    build_be_if.include?("needs.sync-remnawave-backend.result != 'failure'"),
+    "build-remnawave-backend if must check needs.sync-remnawave-backend.result != 'failure'"
+  )
+  assert(
     build_be_if.include?("needs.build-remnawave-frontend.result != 'failure'"),
     "build-remnawave-backend if must check needs.build-remnawave-frontend.result != 'failure'"
   )

@@ -81,6 +81,7 @@ jobs:
     if: |
       always() &&
       !cancelled() &&
+      needs.sync-remnawave-backend.result != 'failure' &&
       needs.build-remnawave-frontend.result != 'failure' &&
       (
         needs.sync-remnawave-backend.outputs.synced == 'true' ||
