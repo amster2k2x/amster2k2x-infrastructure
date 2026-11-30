@@ -76,11 +76,13 @@ jobs:
   # and rebuild whenever frontend succeeded (even on frontend-only changes).
   build-remnawave-backend:
     needs:
+      - sync-remnawave-frontend
       - sync-remnawave-backend
       - build-remnawave-frontend
     if: |
       always() &&
       !cancelled() &&
+      needs.sync-remnawave-frontend.result != 'failure' &&
       needs.sync-remnawave-backend.result != 'failure' &&
       needs.build-remnawave-frontend.result != 'failure' &&
       (

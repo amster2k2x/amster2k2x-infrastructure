@@ -212,7 +212,7 @@ if panel_data
 
   build_be = jobs['build-remnawave-backend'] || {}
   assert_equal(
-    %w[build-remnawave-frontend sync-remnawave-backend],
+    %w[build-remnawave-frontend sync-remnawave-backend sync-remnawave-frontend],
     Array(build_be['needs']).sort,
     'build-remnawave-backend needs'
   )
@@ -220,6 +220,10 @@ if panel_data
   assert(
     build_be_if.include?('!cancelled()'),
     'build-remnawave-backend if must check !cancelled()'
+  )
+  assert(
+    build_be_if.include?("needs.sync-remnawave-frontend.result != 'failure'"),
+    "build-remnawave-backend if must check needs.sync-remnawave-frontend.result != 'failure'"
   )
   assert(
     build_be_if.include?("needs.sync-remnawave-backend.result != 'failure'"),
