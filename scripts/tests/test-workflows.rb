@@ -373,6 +373,43 @@ if node_data
   check_local_uses_and_checkout('upstream-sync-node.yml', node_data)
 end
 
+# 6. Cleanup & Documentation
+assert(
+  !WORKFLOWS_DIR.join('upstream-sync.yml').exist?,
+  '.github/workflows/upstream-sync.yml must not exist'
+)
+
+Dir.glob(WORKFLOWS_DIR.join('*.{yml,yaml}').to_s).sort.each do |wf_path|
+  YAML.load_file(wf_path)
+rescue Psych::SyntaxError => e
+  $failures << "YAML syntax error in #{Pathname.new(wf_path).basename}: #{e.message}"
+end
+
+[
+  ROOT.join('README.md'),
+  ROOT.join('.docs', 'ROADMAP.md'),
+  WORKFLOWS_DIR.join('deploy-test.yml')
+].each do |doc_path|
+  content = doc_path.read
+  assert(
+    !content.match?(/\bupstream-sync\.yml\b/),
+    "#{doc_path.relative_path_from(ROOT)} must not contain bare upstream-sync.yml reference"
+  )
+end
+
+readme_content = ROOT.join('README.md').read
+%w[
+  upstream-sync-bot.yml
+  upstream-sync-panel.yml
+  upstream-sync-sub.yml
+  upstream-sync-node.yml
+].each do |wf_name|
+  assert(
+    readme_content.include?(wf_name),
+    "README.md must list #{wf_name}"
+  )
+end
+
 if $failures.empty?
   puts 'ALL WORKFLOW TESTS PASSED'
   exit 0
