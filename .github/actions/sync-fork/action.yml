@@ -1,0 +1,39 @@
+name: Sync Fork
+description: Merge upstream repository changes into a target fork repository
+
+inputs:
+  upstream_repo:
+    description: Upstream repository in owner/name format
+    required: true
+  target_repo:
+    description: Target fork repository in owner/name format
+    required: true
+  token:
+    description: GitHub token with write access to target_repo
+    required: true
+  upstream_branch:
+    description: Upstream branch to sync from
+    required: false
+    default: main
+  target_branch:
+    description: Target branch to sync into
+    required: false
+    default: main
+
+outputs:
+  has_new_commits:
+    description: Whether new commits were merged and pushed to target_repo
+    value: ${{ steps.sync.outputs.has_new_commits }}
+
+runs:
+  using: composite
+  steps:
+    - id: sync
+      shell: bash
+      env:
+        UPSTREAM_REPO: ${{ inputs.upstream_repo }}
+        TARGET_REPO: ${{ inputs.target_repo }}
+        UPSTREAM_BRANCH: ${{ inputs.upstream_branch }}
+        TARGET_BRANCH: ${{ inputs.target_branch }}
+        SYNC_TOKEN: ${{ inputs.token }}
+      run: "${{ github.action_path }}/sync.sh"
