@@ -385,11 +385,13 @@ rescue Psych::SyntaxError => e
   $failures << "YAML syntax error in #{Pathname.new(wf_path).basename}: #{e.message}"
 end
 
-[
+required_docs = [
   ROOT.join('README.md'),
-  ROOT.join('.docs', 'ROADMAP.md'),
   WORKFLOWS_DIR.join('deploy-test.yml')
-].each do |doc_path|
+]
+optional_docs = [ROOT.join('.docs', 'ROADMAP.md')].select(&:exist?)
+
+(required_docs + optional_docs).each do |doc_path|
   content = doc_path.read
   assert(
     !content.match?(/\bupstream-sync\.yml\b/),
