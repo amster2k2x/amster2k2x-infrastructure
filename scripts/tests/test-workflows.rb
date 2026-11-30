@@ -377,7 +377,119 @@ if node_data
   check_local_uses_and_checkout('upstream-sync-node.yml', node_data)
 end
 
-# 6. Cleanup & Documentation
+# 6. deploy-prod-nodes.yml (12-node canary rollout)
+prod_nodes_raw, prod_nodes_data = load_workflow('deploy-prod-nodes.yml')
+if prod_nodes_data
+  on_cfg = workflow_on(prod_nodes_data)
+  assert_equal('latest', on_cfg.dig('workflow_dispatch', 'inputs', 'image_tag', 'default'), 'deploy-prod-nodes.yml workflow_dispatch image_tag default')
+  assert_equal('latest', on_cfg.dig('workflow_call', 'inputs', 'image_tag', 'default'), 'deploy-prod-nodes.yml workflow_call image_tag default')
+  assert_equal('string', on_cfg.dig('workflow_call', 'inputs', 'image_tag', 'type'), 'deploy-prod-nodes.yml workflow_call image_tag type')
+
+  jobs = prod_nodes_data['jobs'] || {}
+  assert(!jobs.key?('approve-prod'), 'deploy-prod-nodes.yml must not have legacy approve-prod gate')
+  assert(!jobs.key?('deploy-node'), 'deploy-prod-nodes.yml must not have legacy deploy-node job')
+
+  notify_start = jobs['notify-start'] || {}
+  assert_equal('ubuntu-latest', notify_start['runs-on'], 'notify-start runs-on')
+  start_msg = notify_start.dig('steps', 0, 'with', 'message').to_s
+  assert(start_msg.include?('Canary'), 'notify-start Telegram message must mention Canary')
+
+  deploy_canary = jobs['deploy-canary'] || {}
+  assert_equal(['notify-start'], Array(deploy_canary['needs']), 'deploy-canary needs')
+  assert_equal('self-hosted', deploy_canary['runs-on'], 'deploy-canary runs-on')
+  assert_equal(10, deploy_canary['timeout-minutes'], 'deploy-canary timeout-minutes')
+  assert(deploy_canary['environment'].nil?, 'deploy-canary must not have environment gate (auto-deploy)')
+  canary_ssh = deploy_canary.dig('steps')&.find { |s| s['id'] == 'deploy' }&.dig('run').to_s
+  assert(canary_ssh.include?('PROD_NODE_01_HOST'), 'deploy-canary must target PROD_NODE_01_HOST')
+  assert(canary_ssh.include?("inputs.image_tag || 'latest'"), 'deploy-canary must fallback image_tag to latest')
+  canary_upload = deploy_canary.dig('steps')&.find { |s| s['uses']&.start_with?('actions/upload-artifact@') }
+  assert_equal('node-result-node-01', canary_upload&.dig('with', 'name'), 'deploy-canary upload artifact name')
+
+  notify_canary = jobs['notify-canary'] || {}
+  assert_equal(['deploy-canary'], Array(notify_canary['needs']), 'notify-canary needs')
+  assert_equal('ubuntu-latest', notify_canary['runs-on'], 'notify-canary runs-on')
+
+  approve_wave2 = jobs['approve-wave-2'] || {}
+  assert_equal(['deploy-canary'], Array(approve_wave2['needs']), 'approve-wave-2 needs')
+  assert_equal('ubuntu-latest', approve_wave2['runs-on'], 'approve-wave-2 runs-on')
+  assert_equal('prod-nodes-wave-2', approve_wave2['environment'], 'approve-wave-2 environment')
+
+  deploy_wave2 = jobs['deploy-wave-2'] || {}
+  assert_equal(['approve-wave-2'], Array(deploy_wave2['needs']), 'deploy-wave-2 needs')
+  assert_equal('self-hosted', deploy_wave2['runs-on'], 'deploy-wave-2 runs-on')
+  assert_equal(10, deploy_wave2['timeout-minutes'], 'deploy-wave-2 timeout-minutes')
+  assert_equal(false, deploy_wave2.dig('strategy', 'fail-fast'), 'deploy-wave-2 fail-fast')
+  assert_equal(2, deploy_wave2.dig('strategy', 'max-parallel'), 'deploy-wave-2 max-parallel')
+  expected_wave2 = [
+    { 'node' => 'node-02', 'host_secret' => 'PROD_NODE_02_HOST' },
+    { 'node' => 'node-03', 'host_secret' => 'PROD_NODE_03_HOST' }
+  ]
+  assert_equal(expected_wave2, deploy_wave2.dig('strategy', 'matrix', 'include'), 'deploy-wave-2 matrix')
+  wave2_ssh = deploy_wave2.dig('steps')&.find { |s| s['id'] == 'deploy' }&.dig('run').to_s
+  assert(wave2_ssh.include?("inputs.image_tag || 'latest'"), 'deploy-wave-2 must fallback image_tag to latest')
+
+  notify_wave2 = jobs['notify-wave-2'] || {}
+  assert_equal(['deploy-wave-2'], Array(notify_wave2['needs']), 'notify-wave-2 needs')
+  assert_equal('ubuntu-latest', notify_wave2['runs-on'], 'notify-wave-2 runs-on')
+
+  approve_fleet = jobs['approve-fleet'] || {}
+  assert_equal(['deploy-wave-2'], Array(approve_fleet['needs']), 'approve-fleet needs')
+  assert_equal('ubuntu-latest', approve_fleet['runs-on'], 'approve-fleet runs-on')
+  assert_equal('prod-nodes-fleet', approve_fleet['environment'], 'approve-fleet environment')
+  assert(approve_wave2['environment'] != approve_fleet['environment'], 'gate environments must be distinct')
+
+  deploy_fleet = jobs['deploy-fleet'] || {}
+  assert_equal(['approve-fleet'], Array(deploy_fleet['needs']), 'deploy-fleet needs')
+  assert_equal('self-hosted', deploy_fleet['runs-on'], 'deploy-fleet runs-on')
+  assert_equal(10, deploy_fleet['timeout-minutes'], 'deploy-fleet timeout-minutes')
+  assert_equal(false, deploy_fleet.dig('strategy', 'fail-fast'), 'deploy-fleet fail-fast')
+  assert_equal(2, deploy_fleet.dig('strategy', 'max-parallel'), 'deploy-fleet max-parallel')
+  expected_fleet = (4..12).map do |i|
+    num = format('%02d', i)
+    { 'node' => "node-#{num}", 'host_secret' => "PROD_NODE_#{num}_HOST" }
+  end
+  assert_equal(expected_fleet, deploy_fleet.dig('strategy', 'matrix', 'include'), 'deploy-fleet matrix')
+  fleet_ssh = deploy_fleet.dig('steps')&.find { |s| s['id'] == 'deploy' }&.dig('run').to_s
+  assert(fleet_ssh.include?("inputs.image_tag || 'latest'"), 'deploy-fleet must fallback image_tag to latest')
+
+  all_nodes = [{ 'node' => 'node-01', 'host_secret' => 'PROD_NODE_01_HOST' }] +
+              Array(deploy_wave2.dig('strategy', 'matrix', 'include')) +
+              Array(deploy_fleet.dig('strategy', 'matrix', 'include'))
+  expected_all = (1..12).map do |i|
+    num = format('%02d', i)
+    { 'node' => "node-#{num}", 'host_secret' => "PROD_NODE_#{num}_HOST" }
+  end
+  assert_equal(expected_all, all_nodes, 'deploy-prod-nodes.yml must cover all 12 unique nodes node-01..node-12')
+
+  notify_result = jobs['notify-result'] || {}
+  assert_equal('ubuntu-latest', notify_result['runs-on'], 'notify-result runs-on')
+  assert_equal('always()', notify_result['if'], 'notify-result if')
+  assert_equal(
+    %w[approve-fleet approve-wave-2 deploy-canary deploy-fleet deploy-wave-2],
+    Array(notify_result['needs']).sort,
+    'notify-result needs'
+  )
+  dl_step = notify_result.dig('steps')&.find { |s| s['uses']&.start_with?('actions/download-artifact@') }
+  assert_equal(true, dl_step&.dig('continue-on-error'), 'notify-result download-artifact continue-on-error')
+  sum_step = notify_result.dig('steps')&.find { |s| s['id'] == 'summarize' }
+  sum_run = sum_step&.dig('run').to_s
+  assert(sum_run.include?('[ -e "$f" ] || continue'), 'notify-result summarize must guard empty glob')
+  assert(sum_run.include?('Stopped at Approval Gate'), 'notify-result summarize must distinguish Stopped at Approval Gate')
+
+  jobs.each do |job_name, job|
+    (job['steps'] || []).each do |step|
+      uses = step['uses']
+      next unless uses
+
+      assert(
+        uses.match?(/\A[^@]+@[0-9a-f]{40}\z/),
+        "deploy-prod-nodes.yml job #{job_name}: action #{uses} must be pinned to a 40-char SHA"
+      )
+    end
+  end
+end
+
+# 7. Cleanup & Documentation
 assert(
   !WORKFLOWS_DIR.join('upstream-sync.yml').exist?,
   '.github/workflows/upstream-sync.yml must not exist'
@@ -415,6 +527,12 @@ readme_content = ROOT.join('README.md').read
     "README.md must list #{wf_name}"
   )
 end
+
+assert(
+  readme_content.include?('Canary node fleet deploy (1 → 2 → 9 across 12 nodes)') &&
+    !readme_content.include?('Sequential node fleet deploy'),
+  'README.md must document deploy-prod-nodes.yml as canary (not Sequential node fleet deploy)'
+)
 
 if $failures.empty?
   puts 'ALL WORKFLOW TESTS PASSED'
