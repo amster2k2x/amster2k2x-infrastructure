@@ -431,6 +431,7 @@ FodyWeavers.xsd
 .github/agents/
 .github/instructions
 .docs/
+docs/superpower/
 
 # Terraform files
 *.tfstate
