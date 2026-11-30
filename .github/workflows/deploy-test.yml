@@ -33,7 +33,7 @@ on:
         type: boolean
         default: true
 
-  # Called automatically by upstream-sync.yml after successful builds.
+  # Called automatically by upstream-sync-bot.yml and upstream-sync-panel.yml after successful builds.
   # All inputs are optional here — defaults point to :latest which is
   # exactly what was just pushed by the build jobs.
   workflow_call:
@@ -70,6 +70,10 @@ on:
 permissions:
   id-token: write
   contents: read
+
+concurrency:
+  group: aws-test-env
+  cancel-in-progress: false
 
 env:
   AWS_REGION: eu-north-1

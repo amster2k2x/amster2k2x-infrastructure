@@ -159,7 +159,10 @@ terraform/
 ### GitHub Actions Workflows (`.github/workflows/`)
 
 ```
-upstream-sync.yml       Saturday cron — syncs all 6 forks from upstream
+upstream-sync-bot.yml   Friday 23:00 UTC+3 — sync + build + AWS test + prod (bot & cabinet)
+upstream-sync-panel.yml Saturday 08:05 UTC+3 — sync + build + AWS test + prod (panel front & back)
+upstream-sync-sub.yml   Saturday 08:15 UTC+3 — sync + build + prod (subscription page)
+upstream-sync-node.yml  Saturday 08:25 UTC+3 — sync + build + prod (node fleet)
 build-<service>.yml     Per-service build + scan + push to GHCR/DH
 deploy-test.yml         apply → DNS → smoke → backup → destroy (unless auto_destroy=false)
 destroy-test.yml        Manual teardown

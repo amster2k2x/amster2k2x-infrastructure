@@ -1,0 +1,131 @@
+name: Upstream sync + build + deploy-test + deploy prod (bot)
+
+on:
+  schedule:
+    - cron: '0 20 * * 5'   # Friday 20:00 UTC
+  workflow_dispatch:
+    inputs:
+      service:
+        description: 'Which service to sync+build+test+deploy prod (or "all")'
+        required: true
+        default: 'all'
+        type: choice
+        options: [all, bot, cabinet]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  sync-bot:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (github.event.inputs.service == 'all' || github.event.inputs.service == 'bot'))
+    runs-on: ubuntu-latest
+    outputs:
+      synced: ${{ steps.sync.outputs.has_new_commits }}
+    steps:
+      - name: Checkout sync-fork action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/actions
+          persist-credentials: false
+
+      - name: Sync bot fork with upstream
+        id: sync
+        uses: ./.github/actions/sync-fork
+        with:
+          upstream_repo: BEDOLAGA-DEV/remnawave-bedolaga-telegram-bot
+          target_repo: amster2k2x/remnawave-bedolaga-telegram-bot
+          token: ${{ secrets.PAT_TOKEN }}
+
+  sync-cabinet:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (github.event.inputs.service == 'all' || github.event.inputs.service == 'cabinet'))
+    runs-on: ubuntu-latest
+    outputs:
+      synced: ${{ steps.sync.outputs.has_new_commits }}
+    steps:
+      - name: Checkout sync-fork action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/actions
+          persist-credentials: false
+
+      - name: Sync cabinet fork with upstream
+        id: sync
+        uses: ./.github/actions/sync-fork
+        with:
+          upstream_repo: BEDOLAGA-DEV/bedolaga-cabinet
+          target_repo: amster2k2x/remnawave-bedolaga-cabinet
+          token: ${{ secrets.PAT_TOKEN }}
+
+  build-bot:
+    needs: sync-bot
+    if: |
+      needs.sync-bot.outputs.synced == 'true' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.service == 'all' || inputs.service == 'bot'))
+    permissions:
+      contents: read
+      packages: write
+      security-events: write
+    uses: ./.github/workflows/build-and-push-bot.yml
+    secrets: inherit
+
+  build-cabinet:
+    needs: sync-cabinet
+    if: |
+      needs.sync-cabinet.outputs.synced == 'true' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.service == 'all' || inputs.service == 'cabinet'))
+    permissions:
+      contents: read
+      packages: write
+      security-events: write
+    uses: ./.github/workflows/build-and-push-cabinet.yml
+    secrets: inherit
+
+  # Runs after all builds complete. Skips if all builds were skipped.
+  # Fails if any triggered build failed (don't deploy broken images).
+  deploy-test:
+    needs:
+      - build-bot
+      - build-cabinet
+    if: |
+      always() &&
+      !cancelled() &&
+      (
+        needs.build-bot.result == 'success' ||
+        needs.build-cabinet.result == 'success'
+      ) &&
+      needs.build-bot.result != 'failure' &&
+      needs.build-cabinet.result != 'failure'
+    permissions:
+      id-token: write
+      contents: read
+    uses: ./.github/workflows/deploy-test.yml
+    with:
+      auto_destroy: false   # automated runs do not destroy — manual review gate
+    secrets: inherit
+
+  deploy-prod-bot:
+    needs:
+      - deploy-test
+      - build-bot
+      - build-cabinet
+    if: |
+      always() &&
+      !cancelled() &&
+      needs.deploy-test.result == 'success' &&
+      (
+        needs.build-bot.result == 'success' ||
+        needs.build-cabinet.result == 'success'
+      ) &&
+      needs.build-bot.result != 'failure' &&
+      needs.build-cabinet.result != 'failure'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/deploy-prod-bot.yml
+    with:
+      image_tag: ${{ needs.build-bot.outputs.version || 'latest' }}
+      cabinet_tag: ${{ needs.build-cabinet.outputs.version || 'latest' }}
+    secrets: inherit

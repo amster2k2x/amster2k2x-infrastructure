@@ -1,0 +1,127 @@
+name: Upstream sync + build + deploy-test + deploy prod (panel)
+
+on:
+  schedule:
+    - cron: '5 5 * * 6'   # Saturday 05:05 UTC
+  workflow_dispatch:
+    inputs:
+      service:
+        description: 'Which service to sync+build+test+deploy prod (or "all")'
+        required: true
+        default: 'all'
+        type: choice
+        options: [all, remnawave-backend, remnawave-frontend]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  sync-remnawave-frontend:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (github.event.inputs.service == 'all' || github.event.inputs.service == 'remnawave-frontend'))
+    runs-on: ubuntu-latest
+    outputs:
+      synced: ${{ steps.sync.outputs.has_new_commits }}
+    steps:
+      - name: Checkout sync-fork action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/actions
+          persist-credentials: false
+
+      - name: Sync remnawave-frontend fork with upstream
+        id: sync
+        uses: ./.github/actions/sync-fork
+        with:
+          upstream_repo: remnawave/frontend
+          target_repo: amster2k2x/remnawave-frontend
+          token: ${{ secrets.PAT_TOKEN }}
+
+  sync-remnawave-backend:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (github.event.inputs.service == 'all' || github.event.inputs.service == 'remnawave-backend'))
+    runs-on: ubuntu-latest
+    outputs:
+      synced: ${{ steps.sync.outputs.has_new_commits }}
+    steps:
+      - name: Checkout sync-fork action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/actions
+          persist-credentials: false
+
+      - name: Sync remnawave-backend fork with upstream
+        id: sync
+        uses: ./.github/actions/sync-fork
+        with:
+          upstream_repo: remnawave/backend
+          target_repo: amster2k2x/remnawave-backend
+          token: ${{ secrets.PAT_TOKEN }}
+
+  build-remnawave-frontend:
+    needs: sync-remnawave-frontend
+    if: |
+      needs.sync-remnawave-frontend.outputs.synced == 'true' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.service == 'all' || inputs.service == 'remnawave-frontend'))
+    permissions:
+      contents: read
+      packages: write
+      security-events: write
+    uses: ./.github/workflows/build-and-push-rw-frontend.yml
+    secrets: inherit
+
+  # Frontend is bundled into the backend image, so backend must wait for frontend
+  # and rebuild whenever frontend succeeded (even on frontend-only changes).
+  build-remnawave-backend:
+    needs:
+      - sync-remnawave-frontend
+      - sync-remnawave-backend
+      - build-remnawave-frontend
+    if: |
+      always() &&
+      !cancelled() &&
+      needs.sync-remnawave-frontend.result != 'failure' &&
+      needs.sync-remnawave-backend.result != 'failure' &&
+      needs.build-remnawave-frontend.result != 'failure' &&
+      (
+        needs.sync-remnawave-backend.outputs.synced == 'true' ||
+        needs.build-remnawave-frontend.result == 'success' ||
+        (github.event_name == 'workflow_dispatch' && (inputs.service == 'all' || inputs.service == 'remnawave-backend'))
+      )
+    permissions:
+      contents: read
+      packages: write
+      security-events: write
+    uses: ./.github/workflows/build-and-push-rw-backend.yml
+    secrets: inherit
+
+  deploy-test:
+    needs: build-remnawave-backend
+    if: |
+      !cancelled() &&
+      needs.build-remnawave-backend.result == 'success'
+    permissions:
+      id-token: write
+      contents: read
+    uses: ./.github/workflows/deploy-test.yml
+    with:
+      auto_destroy: false   # automated runs do not destroy — manual review gate
+    secrets: inherit
+
+  deploy-prod-panel:
+    needs:
+      - deploy-test
+      - build-remnawave-backend
+    if: |
+      always() &&
+      !cancelled() &&
+      needs.deploy-test.result == 'success' &&
+      needs.build-remnawave-backend.result == 'success'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/deploy-prod-panel.yml
+    with:
+      image_tag: ${{ needs.build-remnawave-backend.outputs.version }}
+    secrets: inherit
