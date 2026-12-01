@@ -309,16 +309,18 @@ test_disables_auto_gc_and_maintenance() {
 test_cleanup_resilient_to_rm_race() {
   setup_repos "cleanup_race"
   local shim_bin="${TMP_DIR}/cleanup_race/bin"
+  local rm_pwd_log="${TMP_DIR}/cleanup_race/rm_pwd.log"
   mkdir -p "$shim_bin"
-  cat > "${shim_bin}/rm" <<'RMEOF'
+  cat > "${shim_bin}/rm" <<RMEOF
 #!/usr/bin/env bash
-for arg in "$@"; do
-  if [[ "$arg" == *sync-fork.* ]]; then
-    echo "rm: cannot remove '${arg}/repo': Directory not empty" >&2
+for arg in "\$@"; do
+  if [[ "\$arg" == *sync-fork.* ]]; then
+    printf '%s\n' "\$PWD" >> "${rm_pwd_log}"
+    echo "rm: cannot remove '\${arg}/repo': Directory not empty" >&2
     exit 1
   fi
 done
-exec /bin/rm "$@"
+exec /bin/rm "\$@"
 RMEOF
   chmod +x "${shim_bin}/rm"
 
@@ -326,46 +328,38 @@ RMEOF
   local log_file="${TMP_DIR}/cleanup_race/sync.log"
   if ! PATH="${shim_bin}:${PATH}" run_sync "$output_file" "$log_file"; then
     cat "$log_file" >&2
-    /bin/rm -rf "${TMP_DIR}/sync-fork."* 2>/dev/null || true
     fail "test_cleanup_resilient_to_rm_race: sync.sh failed when rm -rf hit Directory not empty"
     return
   fi
 
   if ! grep -qx "has_new_commits=false" "$output_file"; then
-    /bin/rm -rf "${TMP_DIR}/sync-fork."* 2>/dev/null || true
     fail "test_cleanup_resilient_to_rm_race: expected has_new_commits=false, got: $(cat "$output_file")"
     return
   fi
 
-  # Also verify real failure exit codes (e.g. merge conflict) are preserved when cleanup fails
-  setup_repos "cleanup_race_conflict"
-  local up_clone="${SCRATCH_DIR}/upstream"
-  local tgt_clone="${SCRATCH_DIR}/target"
-  git clone -q "$UPSTREAM_BARE" "$up_clone"
-  git -C "$up_clone" config user.name "Upstream"
-  git -C "$up_clone" config user.email "upstream@example.com"
-  echo "upstream-line" > "${up_clone}/conflict.txt"
-  git -C "$up_clone" add conflict.txt
-  git -C "$up_clone" commit -q -m "upstream conflict"
-  git -C "$up_clone" push -q origin main
-
-  git clone -q "$TARGET_BARE" "$tgt_clone"
-  git -C "$tgt_clone" config user.name "Target"
-  git -C "$tgt_clone" config user.email "target@example.com"
-  echo "target-line" > "${tgt_clone}/conflict.txt"
-  git -C "$tgt_clone" add conflict.txt
-  git -C "$tgt_clone" commit -q -m "target conflict"
-  git -C "$tgt_clone" push -q origin main
-
-  local conflict_out="${TMP_DIR}/cleanup_race_conflict/github_output"
-  local conflict_log="${TMP_DIR}/cleanup_race_conflict/sync.log"
-  if PATH="${shim_bin}:${PATH}" run_sync "$conflict_out" "$conflict_log"; then
-    /bin/rm -rf "${TMP_DIR}/sync-fork."* 2>/dev/null || true
-    fail "test_cleanup_resilient_to_rm_race: expected non-zero exit on merge conflict"
+  if [[ ! -s "$rm_pwd_log" ]] || grep -q "sync-fork\." "$rm_pwd_log"; then
+    fail "test_cleanup_resilient_to_rm_race: rm was not called from outside sync-fork work dir (pwd=$(cat "$rm_pwd_log" 2>/dev/null || echo missing))"
     return
   fi
 
-  /bin/rm -rf "${TMP_DIR}/sync-fork."* 2>/dev/null || true
+  # Also verify real failure exit codes are preserved when cleanup fails
+  local fail_out="${TMP_DIR}/cleanup_race/fail_output"
+  local fail_log="${TMP_DIR}/cleanup_race/fail.log"
+  if PATH="${shim_bin}:${PATH}" UPSTREAM_BRANCH="nonexistent-branch" bash -c '
+    : > "$1"
+    UPSTREAM_REPO="org/upstream-repo" \
+    TARGET_REPO="myorg/target-repo" \
+    UPSTREAM_BRANCH="nonexistent-branch" \
+    TARGET_BRANCH="main" \
+    GIT_BASE_URL="file://${2}" \
+    GITHUB_OUTPUT="$1" \
+    RUNNER_TEMP="${3}" \
+      bash "$4" >"$5" 2>&1
+  ' _ "$fail_out" "$REMOTES_DIR" "$TMP_DIR" "$SYNC_SCRIPT" "$fail_log"; then
+    fail "test_cleanup_resilient_to_rm_race: expected non-zero exit on missing upstream branch"
+    return
+  fi
+
   pass "test_cleanup_resilient_to_rm_race"
 }
 

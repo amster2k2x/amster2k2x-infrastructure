@@ -11,13 +11,13 @@ GIT_BASE_URL="${GIT_BASE_URL:-https://github.com}"
 SYNC_TOKEN="${SYNC_TOKEN:-}"
 
 run_git() {
+  local git_args=(-c gc.auto=0 -c maintenance.auto=false)
   if [[ -n "$SYNC_TOKEN" && "$GIT_BASE_URL" == http* ]]; then
     local basic_auth
     basic_auth="$(printf 'x-access-token:%s' "$SYNC_TOKEN" | base64 | tr -d '\n')"
-    git -c gc.auto=0 -c maintenance.auto=false -c "http.extraheader=AUTHORIZATION: basic ${basic_auth}" "$@"
-  else
-    git -c gc.auto=0 -c maintenance.auto=false "$@"
+    git_args+=(-c "http.extraheader=AUTHORIZATION: basic ${basic_auth}")
   fi
+  git "${git_args[@]}" "$@"
 }
 
 WORK_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/sync-fork.XXXXXX")"
