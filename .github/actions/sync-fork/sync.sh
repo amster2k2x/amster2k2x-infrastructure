@@ -14,18 +14,26 @@ run_git() {
   if [[ -n "$SYNC_TOKEN" && "$GIT_BASE_URL" == http* ]]; then
     local basic_auth
     basic_auth="$(printf 'x-access-token:%s' "$SYNC_TOKEN" | base64 | tr -d '\n')"
-    git -c "http.extraheader=AUTHORIZATION: basic ${basic_auth}" "$@"
+    git -c gc.auto=0 -c maintenance.auto=false -c "http.extraheader=AUTHORIZATION: basic ${basic_auth}" "$@"
   else
-    git "$@"
+    git -c gc.auto=0 -c maintenance.auto=false "$@"
   fi
 }
 
 WORK_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/sync-fork.XXXXXX")"
-trap 'rm -rf "$WORK_DIR"' EXIT
+cleanup() {
+  local rc=$?
+  cd / || true
+  rm -rf "$WORK_DIR" 2>/dev/null || true
+  exit "$rc"
+}
+trap cleanup EXIT
 
 run_git clone --branch "$TARGET_BRANCH" --single-branch "${GIT_BASE_URL}/${TARGET_REPO}.git" "${WORK_DIR}/repo"
 cd "${WORK_DIR}/repo"
 
+git config gc.auto 0
+git config maintenance.auto false
 git config user.name "github-actions[bot]"
 git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 

@@ -292,12 +292,91 @@ test_action_yml_valid() {
   pass "test_action_yml_valid"
 }
 
+test_disables_auto_gc_and_maintenance() {
+  if ! grep -q -- '-c gc\.auto=0' "$SYNC_SCRIPT" || ! grep -q -- '-c maintenance\.auto=false' "$SYNC_SCRIPT"; then
+    fail "test_disables_auto_gc_and_maintenance: run_git must pass -c gc.auto=0 and -c maintenance.auto=false"
+    return
+  fi
+
+  if ! grep -q 'git config gc\.auto 0' "$SYNC_SCRIPT" || ! grep -q 'git config maintenance\.auto false' "$SYNC_SCRIPT"; then
+    fail "test_disables_auto_gc_and_maintenance: sync.sh must set local git config gc.auto 0 and maintenance.auto false"
+    return
+  fi
+
+  pass "test_disables_auto_gc_and_maintenance"
+}
+
+test_cleanup_resilient_to_rm_race() {
+  setup_repos "cleanup_race"
+  local shim_bin="${TMP_DIR}/cleanup_race/bin"
+  mkdir -p "$shim_bin"
+  cat > "${shim_bin}/rm" <<'RMEOF'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  if [[ "$arg" == *sync-fork.* ]]; then
+    echo "rm: cannot remove '${arg}/repo': Directory not empty" >&2
+    exit 1
+  fi
+done
+exec /bin/rm "$@"
+RMEOF
+  chmod +x "${shim_bin}/rm"
+
+  local output_file="${TMP_DIR}/cleanup_race/github_output"
+  local log_file="${TMP_DIR}/cleanup_race/sync.log"
+  if ! PATH="${shim_bin}:${PATH}" run_sync "$output_file" "$log_file"; then
+    cat "$log_file" >&2
+    /bin/rm -rf "${TMP_DIR}/sync-fork."* 2>/dev/null || true
+    fail "test_cleanup_resilient_to_rm_race: sync.sh failed when rm -rf hit Directory not empty"
+    return
+  fi
+
+  if ! grep -qx "has_new_commits=false" "$output_file"; then
+    /bin/rm -rf "${TMP_DIR}/sync-fork."* 2>/dev/null || true
+    fail "test_cleanup_resilient_to_rm_race: expected has_new_commits=false, got: $(cat "$output_file")"
+    return
+  fi
+
+  # Also verify real failure exit codes (e.g. merge conflict) are preserved when cleanup fails
+  setup_repos "cleanup_race_conflict"
+  local up_clone="${SCRATCH_DIR}/upstream"
+  local tgt_clone="${SCRATCH_DIR}/target"
+  git clone -q "$UPSTREAM_BARE" "$up_clone"
+  git -C "$up_clone" config user.name "Upstream"
+  git -C "$up_clone" config user.email "upstream@example.com"
+  echo "upstream-line" > "${up_clone}/conflict.txt"
+  git -C "$up_clone" add conflict.txt
+  git -C "$up_clone" commit -q -m "upstream conflict"
+  git -C "$up_clone" push -q origin main
+
+  git clone -q "$TARGET_BARE" "$tgt_clone"
+  git -C "$tgt_clone" config user.name "Target"
+  git -C "$tgt_clone" config user.email "target@example.com"
+  echo "target-line" > "${tgt_clone}/conflict.txt"
+  git -C "$tgt_clone" add conflict.txt
+  git -C "$tgt_clone" commit -q -m "target conflict"
+  git -C "$tgt_clone" push -q origin main
+
+  local conflict_out="${TMP_DIR}/cleanup_race_conflict/github_output"
+  local conflict_log="${TMP_DIR}/cleanup_race_conflict/sync.log"
+  if PATH="${shim_bin}:${PATH}" run_sync "$conflict_out" "$conflict_log"; then
+    /bin/rm -rf "${TMP_DIR}/sync-fork."* 2>/dev/null || true
+    fail "test_cleanup_resilient_to_rm_race: expected non-zero exit on merge conflict"
+    return
+  fi
+
+  /bin/rm -rf "${TMP_DIR}/sync-fork."* 2>/dev/null || true
+  pass "test_cleanup_resilient_to_rm_race"
+}
+
 test_up_to_date
 test_fast_forward
 test_diverged_merge
 test_merge_conflict
 test_token_hygiene
 test_action_yml_valid
+test_disables_auto_gc_and_maintenance
+test_cleanup_resilient_to_rm_race
 
 echo ""
 echo "Summary: ${PASS_COUNT} passed, ${FAIL_COUNT} failed"
