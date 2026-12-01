@@ -54,6 +54,11 @@ on:
         required: false
         type: string
         default: 'latest'
+      reregister_telegram_webhook:
+        description: 'Re-register Telegram webhook from live container after stopping old slot (for bot)'
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   notify-start:
@@ -96,10 +101,11 @@ jobs:
         run: |
           scp scripts/blue-green-switch.sh \
               scripts/health-check.sh \
+              scripts/reregister-telegram-webhook.sh \
               deploy@${{ secrets[inputs.ssh_host_secret] }}:/tmp/
 
           ssh deploy@${{ secrets[inputs.ssh_host_secret] }} \
-            "chmod +x /tmp/blue-green-switch.sh /tmp/health-check.sh"
+            "chmod +x /tmp/blue-green-switch.sh /tmp/health-check.sh /tmp/reregister-telegram-webhook.sh"
 
       - name: Determine current active slot
         id: current-slot
@@ -116,6 +122,12 @@ jobs:
           echo "active=$ACTIVE" >> "$GITHUB_OUTPUT"
           echo "target=$TARGET" >> "$GITHUB_OUTPUT"
           echo "Current active slot: $ACTIVE → deploying to: $TARGET"
+
+      - name: Snapshot Telegram webhook (pre-deploy)
+        if: inputs.reregister_telegram_webhook
+        run: |
+          ssh deploy@${{ secrets[inputs.ssh_host_secret] }} \
+            "/tmp/reregister-telegram-webhook.sh snapshot ${{ inputs.service_name }}-${{ steps.current-slot.outputs.active }} /tmp/tg-webhook-${{ inputs.service_name }}.json"
 
       - name: Pull new image on VPS
         run: |
@@ -160,6 +172,12 @@ jobs:
             /tmp/blue-green-switch.sh"
           echo "deployed_slot=${{ steps.current-slot.outputs.target }}" >> "$GITHUB_OUTPUT"
 
+      - name: Snapshot Telegram webhook (post-swap)
+        if: inputs.reregister_telegram_webhook && steps.swap.outcome == 'success'
+        run: |
+          ssh deploy@${{ secrets[inputs.ssh_host_secret] }} \
+            "/tmp/reregister-telegram-webhook.sh snapshot ${{ inputs.service_name }}-${{ steps.current-slot.outputs.target }} /tmp/tg-webhook-${{ inputs.service_name }}.json"
+
       - name: Stop old slot
         if: steps.swap.outcome == 'success'
         run: |
@@ -170,15 +188,25 @@ jobs:
               stop ${{ inputs.service_name }}-${{ steps.current-slot.outputs.active }}"
           echo "✅ Stopped old slot: ${PREV_SLOT}"
 
+      - name: Re-register Telegram webhook
+        if: inputs.reregister_telegram_webhook && steps.swap.outcome == 'success'
+        run: |
+          ssh deploy@${{ secrets[inputs.ssh_host_secret] }} \
+            "/tmp/reregister-telegram-webhook.sh restore ${{ inputs.service_name }}-${{ steps.current-slot.outputs.target }} /tmp/tg-webhook-${{ inputs.service_name }}.json"
+
       - name: Rollback — deploy failed, clean up target slot
         id: rollback
-        if: failure() && steps.current-slot.outcome == 'success'
+        if: failure() && steps.current-slot.outcome == 'success' && steps.swap.outcome != 'success'
         run: |
           echo "❌ Deploy failed — cleaning up target slot (${{ steps.current-slot.outputs.target }})"
           ssh deploy@${{ secrets[inputs.ssh_host_secret] }} \
             "cd ${{ inputs.deploy_dir }} && \
             docker compose -f ${{ inputs.compose_file }} \
               stop ${{ inputs.service_name }}-${{ steps.current-slot.outputs.target }} || true"
+          if [ "${{ inputs.reregister_telegram_webhook }}" = "true" ]; then
+            ssh deploy@${{ secrets[inputs.ssh_host_secret] }} \
+              "/tmp/reregister-telegram-webhook.sh restore ${{ inputs.service_name }}-${{ steps.current-slot.outputs.active }} /tmp/tg-webhook-${{ inputs.service_name }}.json"
+          fi
           echo "rolled_back=true" >> "$GITHUB_OUTPUT"
 
   notify-result:

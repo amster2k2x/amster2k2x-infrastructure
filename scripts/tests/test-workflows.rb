@@ -534,6 +534,122 @@ assert(
   'README.md must document deploy-prod-nodes.yml as canary (not Sequential node fleet deploy)'
 )
 
+# 8. Blue-green Telegram webhook re-registration
+reregister_script = ROOT.join('scripts', 'reregister-telegram-webhook.sh')
+assert(reregister_script.exist?, 'scripts/reregister-telegram-webhook.sh must exist')
+assert(reregister_script.executable?, 'scripts/reregister-telegram-webhook.sh must be executable')
+
+_prod_bot_raw, prod_bot_data = load_workflow('deploy-prod-bot.yml')
+if prod_bot_data
+  jobs = prod_bot_data['jobs'] || {}
+  assert(!jobs.key?('register-webhook'), 'deploy-prod-bot.yml must not have legacy register-webhook job')
+  assert_equal(
+    true,
+    jobs.dig('deploy-bot', 'with', 'reregister_telegram_webhook'),
+    'deploy-prod-bot.yml deploy-bot must enable reregister_telegram_webhook'
+  )
+  assert(
+    Array(jobs.dig('deploy-cabinet', 'needs')).include?('deploy-bot'),
+    'deploy-prod-bot.yml deploy-cabinet must depend on deploy-bot'
+  )
+end
+
+_apps_tpl_raw, apps_tpl_data = load_workflow('deploy-prod-apps-template.yml')
+if apps_tpl_data
+  on_cfg = workflow_on(apps_tpl_data)
+  reregister_input = on_cfg.dig('workflow_call', 'inputs', 'reregister_telegram_webhook') || {}
+  assert_equal('boolean', reregister_input['type'], 'deploy-prod-apps-template.yml reregister_telegram_webhook type')
+  assert_equal(false, reregister_input['default'], 'deploy-prod-apps-template.yml reregister_telegram_webhook default')
+
+  jobs = apps_tpl_data['jobs'] || {}
+  deploy_steps = jobs.dig('blue-green-deploy', 'steps') || []
+
+  copy_step = deploy_steps.find { |s| s['name'] == 'Copy helper scripts to VPS' }
+  copy_run = copy_step&.dig('run').to_s
+  assert(
+    copy_run.include?('scripts/reregister-telegram-webhook.sh') &&
+      copy_run.include?('chmod +x') &&
+      copy_run.include?('/tmp/reregister-telegram-webhook.sh'),
+    'deploy-prod-apps-template.yml must copy and chmod +x reregister-telegram-webhook.sh'
+  )
+
+  pre_snap_step = deploy_steps.find { |s| s['name'] == 'Snapshot Telegram webhook (pre-deploy)' }
+  assert(!pre_snap_step.nil?, 'deploy-prod-apps-template.yml must have Snapshot Telegram webhook (pre-deploy) step')
+  if pre_snap_step
+    assert(
+      pre_snap_step['if'].to_s.include?('inputs.reregister_telegram_webhook'),
+      'Snapshot Telegram webhook (pre-deploy) must be gated by inputs.reregister_telegram_webhook'
+    )
+    assert(
+      pre_snap_step['run'].to_s.include?('/tmp/reregister-telegram-webhook.sh snapshot') &&
+        pre_snap_step['run'].to_s.include?('${{ inputs.service_name }}-${{ steps.current-slot.outputs.active }}'),
+      'Snapshot Telegram webhook (pre-deploy) must snapshot active slot'
+    )
+  end
+
+  post_snap_step = deploy_steps.find { |s| s['name'] == 'Snapshot Telegram webhook (post-swap)' }
+  assert(!post_snap_step.nil?, 'deploy-prod-apps-template.yml must have Snapshot Telegram webhook (post-swap) step')
+  if post_snap_step
+    assert(
+      post_snap_step['if'].to_s.include?('inputs.reregister_telegram_webhook') &&
+        post_snap_step['if'].to_s.include?("steps.swap.outcome == 'success'"),
+      'Snapshot Telegram webhook (post-swap) must be gated by inputs.reregister_telegram_webhook and swap success'
+    )
+    assert(
+      post_snap_step['run'].to_s.include?('/tmp/reregister-telegram-webhook.sh snapshot') &&
+        post_snap_step['run'].to_s.include?('${{ inputs.service_name }}-${{ steps.current-slot.outputs.target }}'),
+      'Snapshot Telegram webhook (post-swap) must snapshot target slot'
+    )
+  end
+
+  stop_idx = deploy_steps.index { |s| s['name'] == 'Stop old slot' }
+  restore_idx = deploy_steps.index { |s| s['name'] == 'Re-register Telegram webhook' }
+  assert(!stop_idx.nil?, 'deploy-prod-apps-template.yml must have Stop old slot step')
+  assert(!restore_idx.nil?, 'deploy-prod-apps-template.yml must have Re-register Telegram webhook step')
+  if stop_idx && restore_idx
+    assert(restore_idx > stop_idx, 'Re-register Telegram webhook must run AFTER Stop old slot')
+    restore_step = deploy_steps[restore_idx]
+    assert(
+      restore_step['if'].to_s.include?('inputs.reregister_telegram_webhook') &&
+        restore_step['if'].to_s.include?("steps.swap.outcome == 'success'"),
+      'Re-register Telegram webhook must be gated by inputs.reregister_telegram_webhook and swap success'
+    )
+    assert(
+      restore_step['run'].to_s.include?('/tmp/reregister-telegram-webhook.sh restore') &&
+        restore_step['run'].to_s.include?('${{ inputs.service_name }}-${{ steps.current-slot.outputs.target }}'),
+      'Re-register Telegram webhook must restore on target slot'
+    )
+  end
+
+  rollback_step = deploy_steps.find { |s| s['id'] == 'rollback' }
+  assert(!rollback_step.nil?, 'deploy-prod-apps-template.yml must have rollback step')
+  if rollback_step
+    assert(
+      rollback_step['if'].to_s.include?("steps.swap.outcome != 'success'"),
+      'Rollback must guard with steps.swap.outcome != success'
+    )
+    rb_run = rollback_step['run'].to_s
+    assert(
+      rb_run.include?('inputs.reregister_telegram_webhook') &&
+        rb_run.include?('/tmp/reregister-telegram-webhook.sh restore') &&
+        rb_run.include?('${{ inputs.service_name }}-${{ steps.current-slot.outputs.active }}'),
+      'Rollback must restore Telegram webhook on active slot when reregister_telegram_webhook is true'
+    )
+  end
+
+  jobs.each do |job_name, job|
+    (job['steps'] || []).each do |step|
+      uses = step['uses']
+      next unless uses
+
+      assert(
+        uses.match?(/\A[^@]+@[0-9a-f]{40}\z/),
+        "deploy-prod-apps-template.yml job #{job_name}: action #{uses} must be pinned to a 40-char SHA"
+      )
+    end
+  end
+end
+
 if $failures.empty?
   puts 'ALL WORKFLOW TESTS PASSED'
   exit 0
