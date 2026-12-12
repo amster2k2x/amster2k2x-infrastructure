@@ -95,6 +95,7 @@ jobs:
     outputs:
       monthly_cost: ${{ steps.cost.outputs.monthly_cost }}
       hourly_cost:  ${{ steps.cost.outputs.hourly_cost }}
+      auto_destroyed: ${{ steps.auto-destroy.outcome }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -175,6 +176,7 @@ jobs:
           echo '```' >> $GITHUB_STEP_SUMMARY
 
       - name: Terraform apply
+        id: apply
         run: terraform apply -auto-approve
         env:
           TF_VAR_workload_account_state_bucket: ${{ secrets.TF_BOOTSTRAP_STATE_BUCKET }}
@@ -331,6 +333,7 @@ jobs:
 
       # ── auto_destroy path: no approval, destroy immediately ──────
       - name: Run db-tools backup (auto-destroy)
+        id: auto-backup
         if: ${{ inputs.auto_destroy }}
         run: |
           TASK_DEF=$(terraform output -raw db_tools_task_definition_arn)
@@ -369,7 +372,8 @@ jobs:
           echo "Backup complete — safe to destroy."
 
       - name: Terraform destroy (auto)
-        if: ${{ inputs.auto_destroy }}
+        id: auto-destroy
+        if: ${{ (success() || failure()) && inputs.auto_destroy && steps.apply.outcome != 'skipped' && steps.auto-backup.outcome != 'failure' }}
         run: terraform destroy -auto-approve
         env:
           TF_VAR_workload_account_state_bucket: ${{ secrets.TF_BOOTSTRAP_STATE_BUCKET }}
@@ -400,6 +404,26 @@ jobs:
             💰 <b>Running cost:</b> ~$${{ needs.deploy.outputs.monthly_cost }}/mo (~$${{ needs.deploy.outputs.hourly_cost }}/hr)
 
             ✅ <a href="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}">Approve teardown in GitHub Actions</a>
+
+  notify-failure:
+    needs: deploy
+    if: ${{ failure() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send Telegram — deploy failed
+        uses: appleboy/telegram-action@68ac04bda0e0f4755e24649161566b4b6732cc83 # v1.1.2
+        with:
+          to: ${{ secrets.TELEGRAM_CHAT_ID }}
+          token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          message_thread_id: ${{ secrets.TELEGRAM_TOPIC_ID }}
+          format: html
+          message: |
+            ❌ <b>Test Environment Deploy Failed</b>
+
+            • Auto-destroy: ${{ needs.deploy.outputs.auto_destroyed == 'success' && 'completed ✓' || 'NOT destroyed — check AWS / run destroy-test.yml ⚠️' }}
+            • Est. running cost if still up: ~$${{ needs.deploy.outputs.monthly_cost || '110' }}/mo
+
+            🔗 <a href="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}">View run</a>
 
   # ─────────────────────────────────────────────────────────────────
   # JOB 3 — Approval gate (manual-review path only)

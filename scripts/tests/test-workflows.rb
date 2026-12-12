@@ -107,11 +107,53 @@ if deploy_data
   auto_backup_step = deploy_steps.find { |s| s['name'] == 'Run db-tools backup (auto-destroy)' }
   assert(!auto_backup_step.nil?, 'deploy-test.yml must have Run db-tools backup (auto-destroy) step')
   if auto_backup_step
+    assert_equal('auto-backup', auto_backup_step['id'], 'Run db-tools backup (auto-destroy) id')
     auto_backup_run = auto_backup_step['run'].to_s
     assert(auto_backup_run.include?('TASK_ARN') && auto_backup_run.include?('"None"'), 'Run db-tools backup (auto-destroy) must guard missing TASK_ARN')
     assert(auto_backup_run.include?('aws ecs describe-tasks'), 'Run db-tools backup (auto-destroy) must inspect task exit code via describe-tasks')
     assert(auto_backup_run.include?('"null"') && auto_backup_run.include?('"0"'), 'Run db-tools backup (auto-destroy) must check EXIT_CODE against null and 0')
     assert(auto_backup_run.include?('exit 1'), 'Run db-tools backup (auto-destroy) must exit 1 on failure')
+  end
+
+  assert_equal(
+    '${{ steps.auto-destroy.outcome }}',
+    deploy_data.dig('jobs', 'deploy', 'outputs', 'auto_destroyed'),
+    'deploy-test.yml deploy.outputs.auto_destroyed'
+  )
+
+  apply_step = deploy_steps.find { |s| s['name'] == 'Terraform apply' }
+  assert_equal('apply', apply_step&.dig('id'), 'Terraform apply step id')
+
+  auto_destroy_step = deploy_steps.find { |s| s['name'] == 'Terraform destroy (auto)' }
+  assert(!auto_destroy_step.nil?, 'deploy-test.yml must have Terraform destroy (auto) step')
+  if auto_destroy_step
+    assert_equal('auto-destroy', auto_destroy_step['id'], 'Terraform destroy (auto) id')
+    ad_if = auto_destroy_step['if'].to_s
+    assert(
+      ad_if.include?('(success() || failure())') &&
+        ad_if.include?('inputs.auto_destroy') &&
+        ad_if.include?("steps.apply.outcome != 'skipped'") &&
+        ad_if.include?("steps.auto-backup.outcome != 'failure'"),
+      'Terraform destroy (auto) must run on post-apply failure when auto_destroy is true and auto-backup did not fail'
+    )
+  end
+
+  notify_fail_job = deploy_data.dig('jobs', 'notify-failure')
+  assert(!notify_fail_job.nil?, 'deploy-test.yml must have notify-failure job')
+  if notify_fail_job
+    assert_equal(['deploy'], Array(notify_fail_job['needs']), 'notify-failure needs')
+    assert(notify_fail_job['if'].to_s.include?('failure()'), 'notify-failure if must check failure()')
+    nf_step = notify_fail_job.dig('steps', 0) || {}
+    assert_equal(
+      'appleboy/telegram-action@68ac04bda0e0f4755e24649161566b4b6732cc83',
+      nf_step['uses'],
+      'notify-failure must use pinned appleboy/telegram-action'
+    )
+    nf_msg = nf_step.dig('with', 'message').to_s
+    assert(
+      nf_msg.include?('needs.deploy.outputs.auto_destroyed') && nf_msg.include?('destroy-test.yml'),
+      'notify-failure message must report auto_destroyed status and mention destroy-test.yml'
+    )
   end
 end
 
