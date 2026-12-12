@@ -965,6 +965,20 @@ if build_tpl_data
   )
 end
 
+# 13. Prod node compose image matches build-and-push-rw-node.yml
+_build_node_raw, build_node_data = load_workflow('build-and-push-rw-node.yml')
+node_compose_path = ROOT.join('docker', 'compose', 'prod', 'docker-compose-node.yml')
+assert(node_compose_path.exist?, 'docker/compose/prod/docker-compose-node.yml must exist')
+if build_node_data && node_compose_path.exist?
+  expected_dh_image = build_node_data.dig('jobs', 'build', 'with', 'dockerhub_image')
+  compose_data = YAML.safe_load(node_compose_path.read, aliases: true)
+  assert_equal(
+    "#{expected_dh_image}:${IMAGE_TAG:-latest}",
+    compose_data.dig('services', 'remnanode', 'image'),
+    'docker-compose-node.yml remnanode image must match build-and-push-rw-node.yml dockerhub_image'
+  )
+end
+
 if $failures.empty?
   puts 'ALL WORKFLOW TESTS PASSED'
   exit 0
