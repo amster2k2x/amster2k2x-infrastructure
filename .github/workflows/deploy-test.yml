@@ -177,7 +177,7 @@ jobs:
 
       - name: Terraform apply
         id: apply
-        run: terraform apply -auto-approve
+        run: terraform apply tfplan
         env:
           TF_VAR_workload_account_state_bucket: ${{ secrets.TF_BOOTSTRAP_STATE_BUCKET }}
 
@@ -233,15 +233,6 @@ jobs:
             echo "Started $SERVICE"
           done
 
-          # Wait for both services to reach steady state before smoke tests
-          echo "Waiting for panel stability..."
-          aws ecs wait services-stable --cluster "$CLUSTER" --services panel
-
-          echo "Waiting for bot stability..."
-          aws ecs wait services-stable --cluster "$CLUSTER" --services bot
-
-          echo "All services stable."
-
       - name: Update Dynu DNS — point ALB subdomains at the new ALB
         run: |
           ALB_DNS=$(terraform output -raw alb_dns_name)
@@ -290,24 +281,21 @@ jobs:
 
       - name: Wait for ECS services to be stable
         run: |
-          for svc in panel bot cabinet subscription node; do
-            echo "Waiting for $svc..."
-            aws ecs wait services-stable \
-              --cluster amster2k2x-test \
-              --services "$svc" \
-              --region "${{ env.AWS_REGION }}"
-          done
-
-          echo "Waiting 300s for ECS services to stabilize..."
-          sleep 300
+          echo "Waiting for ECS services (panel, bot, cabinet, subscription, node)..."
+          aws ecs wait services-stable \
+            --cluster amster2k2x-test \
+            --services panel bot cabinet subscription node \
+            --region "${{ env.AWS_REGION }}"
+          echo "All ECS services stable."
 
       - name: Smoke tests
         run: |
-          curl -sf "https://panel.test.amster2k2x.mywire.org/" -o /dev/null \
+          CURL_OPTS=(-sf --max-time 10 --retry 12 --retry-delay 10 --retry-all-errors)
+          curl "${CURL_OPTS[@]}" "https://panel.test.amster2k2x.mywire.org/" -o /dev/null \
             && echo "Panel OK"
-          curl -sf "https://bot.test.amster2k2x.mywire.org/"   -o /dev/null \
+          curl "${CURL_OPTS[@]}" "https://bot.test.amster2k2x.mywire.org/" -o /dev/null \
             && echo "Bot OK"
-          curl -sf "https://sub.test.amster2k2x.mywire.org/xwEow-3qK6aGy08n" -o /dev/null \
+          curl "${CURL_OPTS[@]}" "https://sub.test.amster2k2x.mywire.org/xwEow-3qK6aGy08n" -o /dev/null \
             && echo "Subscription page OK"
 
       - name: Print environment summary
