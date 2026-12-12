@@ -39,6 +39,9 @@ jobs:
   deploy-sub:
     runs-on: self-hosted
     environment: prod
+    concurrency:
+      group: deploy-prod-PROD_BOT_VPS_HOST
+      cancel-in-progress: false
     steps:
       - name: Validate image_tag
         env:
@@ -55,13 +58,22 @@ jobs:
           ssh-private-key: ${{ secrets.PROD_SSH_KEY }}
 
       - name: Add VPS to known_hosts
-        run: ssh-keyscan -T 10 -H ${{ secrets.PROD_BOT_VPS_HOST }} >> ~/.ssh/known_hosts
+        run: |
+          KNOWN_HOSTS="$(mktemp "${RUNNER_TEMP:-/tmp}/known_hosts.XXXXXX")"
+          chmod 600 "$KNOWN_HOSTS"
+          ssh-keyscan -T 10 -H ${{ secrets.PROD_BOT_VPS_HOST }} > "$KNOWN_HOSTS"
+          if [ ! -s "$KNOWN_HOSTS" ]; then
+            echo "::error::ssh-keyscan returned no host keys"
+            exit 1
+          fi
+          echo "SSH_KNOWN_HOSTS=${KNOWN_HOSTS}" >> "$GITHUB_ENV"
 
       - name: Pull, restart service
         env:
           IMAGE_TAG: ${{ inputs.image_tag || 'latest' }}
         run: |
-          ssh deploy@${{ secrets.PROD_BOT_VPS_HOST }} \
+          ssh -o UserKnownHostsFile="$SSH_KNOWN_HOSTS" -o StrictHostKeyChecking=yes \
+            deploy@${{ secrets.PROD_BOT_VPS_HOST }} \
             "cd /opt/subscription && \
             export IMAGE_TAG=${IMAGE_TAG} && \
             docker compose -f docker-compose.yml pull remnawave-subscription-page && \

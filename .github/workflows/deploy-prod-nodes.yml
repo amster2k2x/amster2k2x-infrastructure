@@ -17,6 +17,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: deploy-prod-nodes
+  cancel-in-progress: false
+
 jobs:
   notify-start:
     runs-on: ubuntu-latest
@@ -44,7 +48,15 @@ jobs:
           ssh-private-key: ${{ secrets.PROD_SSH_KEY }}
 
       - name: Add host to known_hosts
-        run: ssh-keyscan -T 10 -H ${{ secrets.PROD_NODE_01_HOST }} >> ~/.ssh/known_hosts
+        run: |
+          KNOWN_HOSTS="$(mktemp "${RUNNER_TEMP:-/tmp}/known_hosts.XXXXXX")"
+          chmod 600 "$KNOWN_HOSTS"
+          ssh-keyscan -T 10 -H ${{ secrets.PROD_NODE_01_HOST }} > "$KNOWN_HOSTS"
+          if [ ! -s "$KNOWN_HOSTS" ]; then
+            echo "::error::ssh-keyscan returned no host keys"
+            exit 1
+          fi
+          echo "SSH_KNOWN_HOSTS=${KNOWN_HOSTS}" >> "$GITHUB_ENV"
 
       - name: Deploy node-01 (canary)
         id: deploy
@@ -55,7 +67,8 @@ jobs:
             echo "::error::Invalid image_tag (allowed: [0-9A-Za-z._-], max 128 chars)"
             exit 1
           fi
-          ssh deploy@${{ secrets.PROD_NODE_01_HOST }} \
+          ssh -o UserKnownHostsFile="$SSH_KNOWN_HOSTS" -o StrictHostKeyChecking=yes \
+            deploy@${{ secrets.PROD_NODE_01_HOST }} \
             "cd /opt/remnanode && \
              export IMAGE_TAG=${IMAGE_TAG} && \
              docker compose pull remnanode && \
@@ -122,7 +135,15 @@ jobs:
           ssh-private-key: ${{ secrets.PROD_SSH_KEY }}
 
       - name: Add host to known_hosts
-        run: ssh-keyscan -T 10 -H ${{ secrets[matrix.host_secret] }} >> ~/.ssh/known_hosts
+        run: |
+          KNOWN_HOSTS="$(mktemp "${RUNNER_TEMP:-/tmp}/known_hosts.XXXXXX")"
+          chmod 600 "$KNOWN_HOSTS"
+          ssh-keyscan -T 10 -H ${{ secrets[matrix.host_secret] }} > "$KNOWN_HOSTS"
+          if [ ! -s "$KNOWN_HOSTS" ]; then
+            echo "::error::ssh-keyscan returned no host keys"
+            exit 1
+          fi
+          echo "SSH_KNOWN_HOSTS=${KNOWN_HOSTS}" >> "$GITHUB_ENV"
 
       - name: Deploy ${{ matrix.node }}
         id: deploy
@@ -133,7 +154,8 @@ jobs:
             echo "::error::Invalid image_tag (allowed: [0-9A-Za-z._-], max 128 chars)"
             exit 1
           fi
-          ssh deploy@${{ secrets[matrix.host_secret] }} \
+          ssh -o UserKnownHostsFile="$SSH_KNOWN_HOSTS" -o StrictHostKeyChecking=yes \
+            deploy@${{ secrets[matrix.host_secret] }} \
             "cd /opt/remnanode && \
              export IMAGE_TAG=${IMAGE_TAG} && \
              docker compose pull remnanode && \
@@ -214,7 +236,15 @@ jobs:
           ssh-private-key: ${{ secrets.PROD_SSH_KEY }}
 
       - name: Add host to known_hosts
-        run: ssh-keyscan -T 10 -H ${{ secrets[matrix.host_secret] }} >> ~/.ssh/known_hosts
+        run: |
+          KNOWN_HOSTS="$(mktemp "${RUNNER_TEMP:-/tmp}/known_hosts.XXXXXX")"
+          chmod 600 "$KNOWN_HOSTS"
+          ssh-keyscan -T 10 -H ${{ secrets[matrix.host_secret] }} > "$KNOWN_HOSTS"
+          if [ ! -s "$KNOWN_HOSTS" ]; then
+            echo "::error::ssh-keyscan returned no host keys"
+            exit 1
+          fi
+          echo "SSH_KNOWN_HOSTS=${KNOWN_HOSTS}" >> "$GITHUB_ENV"
 
       - name: Deploy ${{ matrix.node }}
         id: deploy
@@ -225,7 +255,8 @@ jobs:
             echo "::error::Invalid image_tag (allowed: [0-9A-Za-z._-], max 128 chars)"
             exit 1
           fi
-          ssh deploy@${{ secrets[matrix.host_secret] }} \
+          ssh -o UserKnownHostsFile="$SSH_KNOWN_HOSTS" -o StrictHostKeyChecking=yes \
+            deploy@${{ secrets[matrix.host_secret] }} \
             "cd /opt/remnanode && \
              export IMAGE_TAG=${IMAGE_TAG} && \
              docker compose pull remnanode && \

@@ -82,6 +82,9 @@ jobs:
   blue-green-deploy:
     runs-on: self-hosted
     environment: prod        # ← triggers approval gate + scopes secrets
+    concurrency:
+      group: deploy-prod-${{ inputs.ssh_host_secret }}
+      cancel-in-progress: false
     outputs:
       deployed_slot: ${{ steps.swap.outputs.deployed_slot }}
       rolled_back: ${{ steps.rollback.outputs.rolled_back }}
@@ -104,22 +107,33 @@ jobs:
           ssh-private-key: ${{ secrets.PROD_SSH_KEY }}
 
       - name: Add VPS to known_hosts
-        run: ssh-keyscan -T 10 -H ${{ secrets[inputs.ssh_host_secret] }} >> ~/.ssh/known_hosts
+        run: |
+          KNOWN_HOSTS="$(mktemp "${RUNNER_TEMP:-/tmp}/known_hosts.XXXXXX")"
+          chmod 600 "$KNOWN_HOSTS"
+          ssh-keyscan -T 10 -H ${{ secrets[inputs.ssh_host_secret] }} > "$KNOWN_HOSTS"
+          if [ ! -s "$KNOWN_HOSTS" ]; then
+            echo "::error::ssh-keyscan returned no host keys"
+            exit 1
+          fi
+          echo "SSH_KNOWN_HOSTS=${KNOWN_HOSTS}" >> "$GITHUB_ENV"
         
       - name: Copy helper scripts to VPS
         run: |
-          scp scripts/blue-green-switch.sh \
+          scp -o UserKnownHostsFile="$SSH_KNOWN_HOSTS" -o StrictHostKeyChecking=yes \
+              scripts/blue-green-switch.sh \
               scripts/health-check.sh \
               scripts/reregister-telegram-webhook.sh \
               deploy@${{ secrets[inputs.ssh_host_secret] }}:/tmp/
 
-          ssh deploy@${{ secrets[inputs.ssh_host_secret] }} \
+          ssh -o UserKnownHostsFile="$SSH_KNOWN_HOSTS" -o StrictHostKeyChecking=yes \
+            deploy@${{ secrets[inputs.ssh_host_secret] }} \
             "chmod +x /tmp/blue-green-switch.sh /tmp/health-check.sh /tmp/reregister-telegram-webhook.sh"
 
       - name: Determine current active slot
         id: current-slot
         run: |
-          ACTIVE=$(ssh deploy@${{ secrets[inputs.ssh_host_secret] }} \
+          ACTIVE=$(ssh -o UserKnownHostsFile="$SSH_KNOWN_HOSTS" -o StrictHostKeyChecking=yes \
+            deploy@${{ secrets[inputs.ssh_host_secret] }} \
             "grep -oP 'server\s+${{ inputs.service_name }}-\K(blue|green)(?=:)' ${{ inputs.nginx_config_path }}")
 
           if [ "$ACTIVE" != "blue" ] && [ "$ACTIVE" != "green" ]; then
@@ -135,14 +149,16 @@ jobs:
       - name: Snapshot Telegram webhook (pre-deploy)
         if: inputs.reregister_telegram_webhook
         run: |
-          ssh deploy@${{ secrets[inputs.ssh_host_secret] }} \
+          ssh -o UserKnownHostsFile="$SSH_KNOWN_HOSTS" -o StrictHostKeyChecking=yes \
+            deploy@${{ secrets[inputs.ssh_host_secret] }} \
             "/tmp/reregister-telegram-webhook.sh snapshot ${{ inputs.service_name }}-${{ steps.current-slot.outputs.active }} /tmp/tg-webhook-${{ inputs.service_name }}.json"
 
       - name: Pull new image on VPS
         env:
           IMAGE_TAG: ${{ inputs.image_tag || 'latest' }}
         run: |
-          ssh deploy@${{ secrets[inputs.ssh_host_secret] }} \
+          ssh -o UserKnownHostsFile="$SSH_KNOWN_HOSTS" -o StrictHostKeyChecking=yes \
+            deploy@${{ secrets[inputs.ssh_host_secret] }} \
             "cd ${{ inputs.deploy_dir }} && \
             IMAGE_TAG=${IMAGE_TAG} \
              docker compose -f ${{ inputs.compose_file }} \
@@ -152,7 +168,8 @@ jobs:
         env:
           IMAGE_TAG: ${{ inputs.image_tag || 'latest' }}
         run: |
-          ssh deploy@${{ secrets[inputs.ssh_host_secret] }} \
+          ssh -o UserKnownHostsFile="$SSH_KNOWN_HOSTS" -o StrictHostKeyChecking=yes \
+            deploy@${{ secrets[inputs.ssh_host_secret] }} \
             "cd ${{ inputs.deploy_dir }} && \
              IMAGE_TAG=${IMAGE_TAG} \
              docker compose -f ${{ inputs.compose_file }} \
@@ -166,7 +183,8 @@ jobs:
             && echo "${{ inputs.blue_port }}" \
             || echo "${{ inputs.green_port }}")
 
-          ssh deploy@${{ secrets[inputs.ssh_host_secret] }} \
+          ssh -o UserKnownHostsFile="$SSH_KNOWN_HOSTS" -o StrictHostKeyChecking=yes \
+            deploy@${{ secrets[inputs.ssh_host_secret] }} \
             "TARGET_PORT=$TARGET_PORT \
              HEALTH_PATH=${{ inputs.health_path }} \
              HEALTH_HEADER='${{ inputs.health_header }}' \
@@ -176,7 +194,8 @@ jobs:
         id: swap
         if: steps.health.outcome == 'success'
         run: |
-          ssh deploy@${{ secrets[inputs.ssh_host_secret] }} \
+          ssh -o UserKnownHostsFile="$SSH_KNOWN_HOSTS" -o StrictHostKeyChecking=yes \
+            deploy@${{ secrets[inputs.ssh_host_secret] }} \
             "NGINX_CONFIG=${{ inputs.nginx_config_path }} \
             SERVICE=${{ inputs.service_name }} \
             TARGET_SLOT=${{ steps.current-slot.outputs.target }} \
@@ -188,7 +207,8 @@ jobs:
       - name: Snapshot Telegram webhook (post-swap)
         if: inputs.reregister_telegram_webhook && steps.swap.outcome == 'success'
         run: |
-          ssh deploy@${{ secrets[inputs.ssh_host_secret] }} \
+          ssh -o UserKnownHostsFile="$SSH_KNOWN_HOSTS" -o StrictHostKeyChecking=yes \
+            deploy@${{ secrets[inputs.ssh_host_secret] }} \
             "/tmp/reregister-telegram-webhook.sh snapshot ${{ inputs.service_name }}-${{ steps.current-slot.outputs.target }} /tmp/tg-webhook-${{ inputs.service_name }}.json"
 
       - name: Stop old slot
@@ -197,7 +217,8 @@ jobs:
           IMAGE_TAG: ${{ inputs.image_tag || 'latest' }}
         run: |
           PREV_SLOT=${{ steps.current-slot.outputs.active }}
-          ssh deploy@${{ secrets[inputs.ssh_host_secret] }} \
+          ssh -o UserKnownHostsFile="$SSH_KNOWN_HOSTS" -o StrictHostKeyChecking=yes \
+            deploy@${{ secrets[inputs.ssh_host_secret] }} \
             "cd ${{ inputs.deploy_dir }} && \
             IMAGE_TAG=${IMAGE_TAG} docker compose -f ${{ inputs.compose_file }} \
               stop ${{ inputs.service_name }}-${{ steps.current-slot.outputs.active }}"
@@ -206,7 +227,8 @@ jobs:
       - name: Re-register Telegram webhook
         if: inputs.reregister_telegram_webhook && steps.swap.outcome == 'success'
         run: |
-          ssh deploy@${{ secrets[inputs.ssh_host_secret] }} \
+          ssh -o UserKnownHostsFile="$SSH_KNOWN_HOSTS" -o StrictHostKeyChecking=yes \
+            deploy@${{ secrets[inputs.ssh_host_secret] }} \
             "/tmp/reregister-telegram-webhook.sh restore ${{ inputs.service_name }}-${{ steps.current-slot.outputs.target }} /tmp/tg-webhook-${{ inputs.service_name }}.json"
 
       - name: Rollback — deploy failed, clean up target slot
@@ -214,12 +236,14 @@ jobs:
         if: failure() && steps.current-slot.outcome == 'success' && steps.swap.outcome != 'success'
         run: |
           echo "❌ Deploy failed — cleaning up target slot (${{ steps.current-slot.outputs.target }})"
-          ssh deploy@${{ secrets[inputs.ssh_host_secret] }} \
+          ssh -o UserKnownHostsFile="$SSH_KNOWN_HOSTS" -o StrictHostKeyChecking=yes \
+            deploy@${{ secrets[inputs.ssh_host_secret] }} \
             "cd ${{ inputs.deploy_dir }} && \
             docker compose -f ${{ inputs.compose_file }} \
               stop ${{ inputs.service_name }}-${{ steps.current-slot.outputs.target }} || true"
           if [ "${{ inputs.reregister_telegram_webhook }}" = "true" ]; then
-            ssh deploy@${{ secrets[inputs.ssh_host_secret] }} \
+            ssh -o UserKnownHostsFile="$SSH_KNOWN_HOSTS" -o StrictHostKeyChecking=yes \
+              deploy@${{ secrets[inputs.ssh_host_secret] }} \
               "/tmp/reregister-telegram-webhook.sh restore ${{ inputs.service_name }}-${{ steps.current-slot.outputs.active }} /tmp/tg-webhook-${{ inputs.service_name }}.json"
           fi
           echo "rolled_back=true" >> "$GITHUB_OUTPUT"

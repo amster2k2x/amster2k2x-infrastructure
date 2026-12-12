@@ -801,6 +801,65 @@ end
 ver_null_ok = system('bash', '-c', '[[ -n "$1" && "$1" != "null" && "$1" =~ ^[0-9A-Za-z_][0-9A-Za-z._-]{0,127}$ ]]', '_', 'null')
 assert(!ver_null_ok, 'Version validation must reject literal "null"')
 
+# 10. Prod deploy concurrency & ephemeral known_hosts
+if apps_tpl_data
+  assert_equal(
+    { 'group' => 'deploy-prod-${{ inputs.ssh_host_secret }}', 'cancel-in-progress' => false },
+    apps_tpl_data.dig('jobs', 'blue-green-deploy', 'concurrency'),
+    'deploy-prod-apps-template.yml blue-green-deploy concurrency'
+  )
+end
+
+_prod_sub_raw, prod_sub_data = load_workflow('deploy-prod-sub.yml')
+if prod_sub_data
+  assert_equal(
+    { 'group' => 'deploy-prod-PROD_BOT_VPS_HOST', 'cancel-in-progress' => false },
+    prod_sub_data.dig('jobs', 'deploy-sub', 'concurrency'),
+    'deploy-prod-sub.yml deploy-sub concurrency'
+  )
+end
+
+if prod_nodes_data
+  assert_equal(
+    { 'group' => 'deploy-prod-nodes', 'cancel-in-progress' => false },
+    prod_nodes_data['concurrency'],
+    'deploy-prod-nodes.yml top-level concurrency'
+  )
+end
+
+%w[deploy-prod-apps-template.yml deploy-prod-sub.yml deploy-prod-nodes.yml].each do |wf_name|
+  raw, data = load_workflow(wf_name)
+  next unless data
+
+  assert(!raw.include?('~/.ssh/known_hosts'), "#{wf_name} must not append to ~/.ssh/known_hosts")
+
+  (data['jobs'] || {}).each do |job_name, job|
+    (job['steps'] || []).each_with_index do |step, idx|
+      run_script = step['run'].to_s
+      next if run_script.empty?
+
+      if run_script.include?('ssh-keyscan')
+        assert(
+          run_script.include?('mktemp') &&
+            run_script.include?('[ ! -s "$KNOWN_HOSTS" ]') &&
+            run_script.include?('SSH_KNOWN_HOSTS='),
+          "#{wf_name} job #{job_name} step #{idx}: ssh-keyscan must write to a checked mktemp SSH_KNOWN_HOSTS file"
+        )
+      end
+
+      run_script.each_line do |line|
+        next unless line.match?(/(^|[(\s])(ssh|scp)\s+/)
+
+        assert(
+          line.include?('-o UserKnownHostsFile="$SSH_KNOWN_HOSTS"') &&
+            line.include?('-o StrictHostKeyChecking=yes'),
+          "#{wf_name} job #{job_name} step #{idx}: ssh/scp call must use SSH_KNOWN_HOSTS and StrictHostKeyChecking=yes (#{line.strip})"
+        )
+      end
+    end
+  end
+end
+
 if $failures.empty?
   puts 'ALL WORKFLOW TESTS PASSED'
   exit 0
