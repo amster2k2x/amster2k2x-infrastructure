@@ -160,6 +160,7 @@ jobs:
     outputs:
       version: ${{ steps.get-version.outputs.version }}
       build_time: ${{ steps.build-time.outputs.build_time }}
+      commit_sha: ${{ steps.commit-sha.outputs.sha }}
       frontend_commit: ${{ steps.frontend-commit.outputs.sha }}
     steps:
       - name: Checkout source code
@@ -188,6 +189,10 @@ jobs:
       - name: Record build time
         id: build-time
         run: echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      - name: Record source commit SHA
+        id: commit-sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
  
       - name: Resolve frontend commit
         id: frontend-commit
@@ -265,7 +270,7 @@ jobs:
             ${{ inputs.build_metadata_args && format('__RW_METADATA_BUILD_TIME={0}', needs.prepare.outputs.build_time) || '' }}
             ${{ inputs.build_metadata_args && format('__RW_METADATA_BUILD_NUMBER={0}', github.run_number) || '' }}
             ${{ inputs.build_metadata_args && format('__RW_METADATA_VERSION={0}', needs.prepare.outputs.version) || '' }}
-            ${{ inputs.build_metadata_args && format('__RW_METADATA_GIT_BACKEND_COMMIT={0}', github.sha) || '' }}
+            ${{ inputs.build_metadata_args && format('__RW_METADATA_GIT_BACKEND_COMMIT={0}', needs.prepare.outputs.commit_sha) || '' }}
             ${{ inputs.build_metadata_args && format('__RW_METADATA_GIT_FRONTEND_COMMIT={0}', needs.prepare.outputs.frontend_commit) || '' }}
             ${{ inputs.frontend_url != '' && format('FRONTEND_URL={0}', inputs.frontend_url) || '' }}
           outputs: |
@@ -426,7 +431,7 @@ jobs:
   notify-tg-result:
     name: Notify Telegram about build result
     runs-on: ubuntu-latest
-    needs: [merge-manifests, scan-images]
+    needs: [secret-scan, prepare, build-images, merge-manifests, scan-images]
     if: always() # Ensures notifications send even if previous steps fail
     steps:
       - name: Send Telegram message with result status
@@ -437,15 +442,17 @@ jobs:
           message_thread_id: ${{ secrets.TELEGRAM_TOPIC_ID }}
           format: html
           message: |
-            ${{ (needs.merge-manifests.result == 'success' && needs.scan-images.result == 'success') && '✅ <b>Build Finished Successfully</b>' || '❌ <b>Build Failed</b>' }}
+            ${{ (needs.secret-scan.result == 'success' && needs.prepare.result == 'success' && needs.build-images.result == 'success' && needs.merge-manifests.result == 'success' && needs.scan-images.result == 'success') && '✅ <b>Build Finished Successfully</b>' || '❌ <b>Build Failed</b>' }}
 
             <b>Service:</b> ${{ inputs.display_name }}
             <b>Trigger:</b> ${{ github.event_name }}
             <b>Repository:</b> ${{ inputs.repo }}
 
             <b>Pipeline Details:</b>
+            • Secret Scan: ${{ needs.secret-scan.result }}
+            • Prepare: ${{ needs.prepare.result }}
+            • Image Build: ${{ needs.build-images.result }}
             • Manifest Merge: ${{ needs.merge-manifests.result }}
             • Security Scan: ${{ needs.scan-images.result }}
-            • Image build: ${{ needs.merge-manifests.result }}
 
-            🔗 <a href="https://github.com/${{ inputs.repo }}/actions/runs/${{ github.run_id }}">View Workflow Run</a>                
+            🔗 <a href="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}">View Workflow Run</a>
