@@ -222,10 +222,10 @@ jobs:
           message_thread_id: ${{ secrets.TELEGRAM_TOPIC_ID }}
           format: html
           message: |
-            ${{ needs.blue-green-deploy.result == 'success' && '✅ <b>Prod Deploy Succeeded</b>' || '❌ <b>Prod Deploy FAILED — Rolled Back</b>' }}
+            ${{ needs.blue-green-deploy.result == 'success' && '✅ <b>Prod Deploy Succeeded</b>' || (needs.blue-green-deploy.outputs.rolled_back == 'true' && '❌ <b>Prod Deploy FAILED — Rolled Back</b>' || '❌ <b>Prod Deploy FAILED — Manual Check Required</b>') }}
 
             <b>Service:</b> ${{ inputs.display_name }}
-            <b>Active Slot:</b> ${{ needs.blue-green-deploy.outputs.deployed_slot || 'unchanged (rollback)' }}
+            <b>Active Slot:</b> ${{ needs.blue-green-deploy.outputs.deployed_slot || (needs.blue-green-deploy.outputs.rolled_back == 'true' && 'unchanged (rolled back)' || 'unchanged') }}
             <b>Rolled Back:</b> ${{ needs.blue-green-deploy.outputs.rolled_back || 'false' }}
             <b>Tag:</b> <code>${{ inputs.image_tag }}</code>
 
