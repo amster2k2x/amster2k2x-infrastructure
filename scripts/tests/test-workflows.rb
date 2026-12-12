@@ -677,6 +677,14 @@ if apps_tpl_data
     )
   end
 
+  notify_msg = jobs.dig('notify-result', 'steps', 0, 'with', 'message').to_s
+  assert(
+    notify_msg.include?("needs.blue-green-deploy.outputs.rolled_back == 'true'") &&
+      notify_msg.include?('Rolled Back') &&
+      notify_msg.include?('Manual Check Required'),
+    'deploy-prod-apps-template.yml notify-result must gate Rolled Back on rolled_back output and report Manual Check Required otherwise'
+  )
+
   jobs.each do |job_name, job|
     (job['steps'] || []).each do |step|
       uses = step['uses']
