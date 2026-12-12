@@ -875,6 +875,54 @@ end
   )
 end
 
+# 12. build-and-push-template.yml source commit SHA & Telegram result alerts
+if build_tpl_data
+  prepare_job = build_tpl_data.dig('jobs', 'prepare') || {}
+  assert_equal(
+    '${{ steps.commit-sha.outputs.sha }}',
+    prepare_job.dig('outputs', 'commit_sha'),
+    'build-and-push-template.yml prepare must export commit_sha output'
+  )
+  commit_step = (prepare_job['steps'] || []).find { |s| s['id'] == 'commit-sha' }
+  assert(!commit_step.nil?, 'build-and-push-template.yml prepare must have commit-sha step')
+  assert(
+    commit_step&.dig('run').to_s.include?('git rev-parse HEAD'),
+    'build-and-push-template.yml commit-sha step must run git rev-parse HEAD'
+  )
+
+  build_step = (build_tpl_data.dig('jobs', 'build-images', 'steps') || []).find { |s| s['id'] == 'build' }
+  build_args = build_step&.dig('with', 'build-args').to_s
+  assert(
+    build_args.include?("__RW_METADATA_GIT_BACKEND_COMMIT={0}', needs.prepare.outputs.commit_sha"),
+    'build-and-push-template.yml must pass needs.prepare.outputs.commit_sha for __RW_METADATA_GIT_BACKEND_COMMIT'
+  )
+  assert(
+    !build_args.include?('__RW_METADATA_GIT_BACKEND_COMMIT={0}\', github.sha'),
+    'build-and-push-template.yml must not pass github.sha for __RW_METADATA_GIT_BACKEND_COMMIT'
+  )
+
+  notify_job = build_tpl_data.dig('jobs', 'notify-tg-result') || {}
+  assert_equal(
+    %w[build-images merge-manifests prepare scan-images secret-scan],
+    Array(notify_job['needs']).sort,
+    'build-and-push-template.yml notify-tg-result needs'
+  )
+  notify_msg = notify_job.dig('steps', 0, 'with', 'message').to_s
+  assert(
+    notify_msg.include?('needs.secret-scan.result') &&
+      notify_msg.include?('needs.build-images.result'),
+    'build-and-push-template.yml notify-tg-result must report secret-scan and build-images results'
+  )
+  assert(
+    notify_msg.include?('https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}'),
+    'build-and-push-template.yml notify-tg-result must link to github.repository workflow run'
+  )
+  assert(
+    !notify_msg.include?('https://github.com/${{ inputs.repo }}/actions/runs/'),
+    'build-and-push-template.yml notify-tg-result must not link to inputs.repo workflow run'
+  )
+end
+
 if $failures.empty?
   puts 'ALL WORKFLOW TESTS PASSED'
   exit 0
