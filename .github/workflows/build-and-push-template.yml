@@ -26,10 +26,6 @@ on:
         required: false
         type: string
         default: jq
-      version_jq_path:
-        required: false
-        type: string
-        default: .version
       dockerfile:
         description: 'Path to Dockerfile'
         required: false
@@ -45,33 +41,15 @@ on:
         required: false
         type: string
         default: ''
-      matrix_json:
-        description: 'JSON array of {platform, runner} build targets'
-        required: false
-        type: string
-        default: '[{"platform":"linux/amd64","runner":"ubuntu-latest"},{"platform":"linux/arm64","runner":"ubuntu-24.04-arm"}]'
       needs_frontend_artifact:
         required: false
         type: boolean
         default: false
-      frontend_artifact_name:
-        required: false
-        type: string
-        default: frontend-dist
-      frontend_artifact_path:
-        required: false
-        type: string
-        default: frontend/dist
       build_metadata_args:
         description: 'If true, auto-appends __RW_METADATA_* build-args (branch, build_time, build_number, version, backend_commit, frontend_commit). Used by remnawave-backend.'
         required: false
         type: boolean
         default: false
-      metadata_git_branch:
-        description: 'Value for __RW_METADATA_GIT_BRANCH when build_metadata_args is true'
-        required: false
-        type: string
-        default: main
       frontend_url:
         description: 'Optional ARG FRONTEND_URL passed to the Docker build, e.g. a pinned frontend release zip URL'
         required: false
@@ -169,7 +147,7 @@ jobs:
           if [ "${{ inputs.version_source }}" = "toml" ]; then
             VERSION=$(grep "^version" ${{ inputs.version_file }} | awk -F'"' '{print $2}')
           else
-            VERSION=$(jq -r '${{ inputs.version_jq_path }}' ${{ inputs.version_file }})
+            VERSION=$(jq -r '.version' ${{ inputs.version_file }})
           fi
           if [[ -z "$VERSION" || "$VERSION" == "null" || ! "$VERSION" =~ ^[0-9A-Za-z_][0-9A-Za-z._-]{0,127}$ ]]; then
             echo "::error::Invalid version extracted from version file"
@@ -203,7 +181,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.matrix_json) }}
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
     outputs:
       digest: ${{ steps.build.outputs.digest }}
     steps:
@@ -228,8 +210,8 @@ jobs:
         if: inputs.needs_frontend_artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ${{ inputs.frontend_artifact_name }}
-          path: ${{ inputs.frontend_artifact_path }}
+          name: frontend-dist
+          path: frontend/dist
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -257,7 +239,7 @@ jobs:
           push: true
           build-args: |
             ${{ inputs.build_args }}
-            ${{ inputs.build_metadata_args && format('__RW_METADATA_GIT_BRANCH={0}', inputs.metadata_git_branch) || '' }}
+            ${{ inputs.build_metadata_args && '__RW_METADATA_GIT_BRANCH=main' || '' }}
             ${{ inputs.build_metadata_args && format('__RW_METADATA_BUILD_TIME={0}', needs.prepare.outputs.build_time) || '' }}
             ${{ inputs.build_metadata_args && format('__RW_METADATA_BUILD_NUMBER={0}', github.run_number) || '' }}
             ${{ inputs.build_metadata_args && format('__RW_METADATA_VERSION={0}', needs.prepare.outputs.version) || '' }}

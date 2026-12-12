@@ -60,36 +60,7 @@ jobs:
           TF_VAR_workload_account_state_bucket: ${{ secrets.TF_BOOTSTRAP_STATE_BUCKET }}
 
       - name: Run db-tools backup
-        run: |
-          TASK_DEF=$(terraform output -raw db_tools_task_definition_arn)
-          SUBNETS=$(terraform output -json private_app_subnet_ids | jq -r 'join(",")')
-          SG=$(terraform output -raw ecs_tasks_sg_id)
-
-          TASK_ARN=$(aws ecs run-task \
-            --cluster amster2k2x-test \
-            --task-definition "$TASK_DEF" \
-            --launch-type FARGATE \
-            --network-configuration "awsvpcConfiguration={subnets=[$SUBNETS],securityGroups=[$SG],assignPublicIp=DISABLED}" \
-            --overrides '{"containerOverrides":[{"name":"db-tools","command":["/scripts/backup.sh"]}]}' \
-            --query 'tasks[0].taskArn' \
-            --output text)
-
-          echo "Backup task: $TASK_ARN"
-          aws ecs wait tasks-stopped --cluster amster2k2x-test --tasks "$TASK_ARN"
-
-          DETAILS=$(aws ecs describe-tasks \
-            --cluster amster2k2x-test \
-            --tasks "$TASK_ARN" \
-            --query 'tasks[0].{stopCode:stopCode,stoppedReason:stoppedReason,containers:containers[*].{name:name,exitCode:exitCode,reason:reason}}' \
-            --output json)
-          echo "$DETAILS"
-
-          EXIT_CODE=$(echo "$DETAILS" | jq -r '.containers[0].exitCode')
-
-          if [ "$EXIT_CODE" = "null" ] || [ "$EXIT_CODE" != "0" ]; then
-            echo "::error::db-tools backup failed — exitCode: $EXIT_CODE"
-            exit 1
-          fi
+        run: ../../scripts/run-db-tools.sh backup
 
       - name: Verify backups exist in S3
         run: |

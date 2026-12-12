@@ -34,3 +34,6 @@ jobs:
 
       - name: Run reregister-telegram-webhook tests
         run: bash scripts/tests/test-reregister-webhook.sh
+
+      - name: Run run-db-tools tests
+        run: bash scripts/tests/test-run-db-tools.sh
