@@ -91,6 +91,28 @@ if deploy_data
     !deploy_raw.include?('by upstream-sync.yml'),
     'deploy-test.yml comment on workflow_call must no longer mention single upstream-sync.yml'
   )
+
+  deploy_steps = deploy_data.dig('jobs', 'deploy', 'steps') || []
+
+  restore_step = deploy_steps.find { |s| s['name'] == 'Run db-tools restore' }
+  assert(!restore_step.nil?, 'deploy-test.yml must have Run db-tools restore step')
+  if restore_step
+    restore_run = restore_step['run'].to_s
+    assert(restore_run.include?('TASK_ARN') && restore_run.include?('"None"'), 'Run db-tools restore must guard missing TASK_ARN')
+    assert(restore_run.include?('"null"') && restore_run.include?('"0"'), 'Run db-tools restore must check EXIT_CODE against null and 0')
+    assert(restore_run.include?('exit 1'), 'Run db-tools restore must exit 1 on failure')
+    assert(!restore_run.include?('exit 0'), 'Run db-tools restore must not swallow failures with exit 0')
+  end
+
+  auto_backup_step = deploy_steps.find { |s| s['name'] == 'Run db-tools backup (auto-destroy)' }
+  assert(!auto_backup_step.nil?, 'deploy-test.yml must have Run db-tools backup (auto-destroy) step')
+  if auto_backup_step
+    auto_backup_run = auto_backup_step['run'].to_s
+    assert(auto_backup_run.include?('TASK_ARN') && auto_backup_run.include?('"None"'), 'Run db-tools backup (auto-destroy) must guard missing TASK_ARN')
+    assert(auto_backup_run.include?('aws ecs describe-tasks'), 'Run db-tools backup (auto-destroy) must inspect task exit code via describe-tasks')
+    assert(auto_backup_run.include?('"null"') && auto_backup_run.include?('"0"'), 'Run db-tools backup (auto-destroy) must check EXIT_CODE against null and 0')
+    assert(auto_backup_run.include?('exit 1'), 'Run db-tools backup (auto-destroy) must exit 1 on failure')
+  end
 end
 
 # 2. upstream-sync-bot.yml
