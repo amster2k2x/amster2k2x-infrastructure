@@ -100,15 +100,6 @@ jobs:
     name: Notify Telegram about build start
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout source code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ inputs.repo }}
-          token: ${{ secrets.PAT_TOKEN }}
-          ref: main
-          fetch-depth: 0
-          persist-credentials: false
-
       - name: Send Telegram message with info status
         uses: appleboy/telegram-action@68ac04bda0e0f4755e24649161566b4b6732cc83 # v1.1.2
         with:
@@ -294,36 +285,13 @@ jobs:
 
   merge-manifests:
     name: Merge & push manifests
-    needs: build-images
+    needs: [prepare, build-images]
     runs-on: ubuntu-latest
     permissions:
       packages: write
     outputs:
-      version: ${{ steps.get-version.outputs.version }}
+      version: ${{ needs.prepare.outputs.version }}
     steps:
-      - name: Checkout source code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ inputs.repo }}
-          token: ${{ secrets.PAT_TOKEN }}
-          ref: main
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Extract package version
-        id: get-version
-        run: |
-          if [ "${{ inputs.version_source }}" = "toml" ]; then
-            VERSION=$(grep "^version" ${{ inputs.version_file }} | awk -F'"' '{print $2}')
-          else
-            VERSION=$(jq -r '${{ inputs.version_jq_path }}' ${{ inputs.version_file }})
-          fi
-          if [[ -z "$VERSION" || "$VERSION" == "null" || ! "$VERSION" =~ ^[0-9A-Za-z_][0-9A-Za-z._-]{0,127}$ ]]; then
-            echo "::error::Invalid version extracted from version file"
-            exit 1
-          fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-
       - name: Set repo slug
         run: echo "REPO_SLUG=$(echo '${{ inputs.repo }}' | tr '/' '-')" >> "$GITHUB_ENV"
 
@@ -358,7 +326,7 @@ jobs:
             ${{ inputs.image }}
             ${{ inputs.dockerhub_image }}
           tags: |
-            type=raw,value=${{ steps.get-version.outputs.version }}
+            type=raw,value=${{ needs.prepare.outputs.version }}
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
           labels: |
             org.opencontainers.image.title=${{ inputs.display_name }}
@@ -395,15 +363,13 @@ jobs:
       - name: Inspect
         env:
           IMAGE: ${{ inputs.image }}
-          VERSION: ${{ steps.get-version.outputs.version }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: docker buildx imagetools inspect "${IMAGE}:${VERSION}"
 
   scan-images:
     name: Scan images
     needs: merge-manifests
     runs-on: ubuntu-latest
-    permissions:
-      security-events: write
     steps:
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -412,21 +378,13 @@ jobs:
           username: ${{ github.repository_owner }}
           password: ${{ secrets.PAT_TOKEN }}
 
-      - name: Trivy — warn on CRITICAL
+      - name: Trivy — warn on CRITICAL & HIGH
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: '${{ inputs.image }}:${{ needs.merge-manifests.outputs.version }}'
           format: table
           exit-code: '0'
-          severity: CRITICAL
-
-      - name: Trivy — warn on HIGH
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: '${{ inputs.image }}:${{ needs.merge-manifests.outputs.version }}'
-          format: table
-          exit-code: '0'
-          severity: HIGH
+          severity: CRITICAL,HIGH
 
   notify-tg-result:
     name: Notify Telegram about build result

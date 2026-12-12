@@ -12,15 +12,6 @@ jobs:
     name: Notify Telegram about build start
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout source code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: amster2k2x/remnawave-frontend
-          token: ${{ secrets.PAT_TOKEN }}
-          ref: main
-          fetch-depth: 0
-          persist-credentials: false
-      
       - name: Send Telegram message with info status
         uses: appleboy/telegram-action@68ac04bda0e0f4755e24649161566b4b6732cc83 # v1.1.2
         with:
@@ -116,15 +107,6 @@ jobs:
     needs: [build-frontend, secret-scan]
     if: always()
     steps:
-      - name: Checkout source code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: amster2k2x/remnawave-frontend
-          token: ${{ secrets.PAT_TOKEN }}
-          ref: main
-          fetch-depth: 0
-          persist-credentials: false
-
       - name: Send Telegram message
         uses: appleboy/telegram-action@68ac04bda0e0f4755e24649161566b4b6732cc83 # v1.1.2
         with:
