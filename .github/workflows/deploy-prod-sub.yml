@@ -40,6 +40,15 @@ jobs:
     runs-on: self-hosted
     environment: prod
     steps:
+      - name: Validate image_tag
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag || 'latest' }}
+        run: |
+          if [[ ! "$IMAGE_TAG" =~ ^[0-9A-Za-z_][0-9A-Za-z._-]{0,127}$ ]]; then
+            echo "::error::Invalid image_tag (allowed: [0-9A-Za-z._-], max 128 chars)"
+            exit 1
+          fi
+
       - name: Install SSH key
         uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
         with:
@@ -49,10 +58,12 @@ jobs:
         run: ssh-keyscan -T 10 -H ${{ secrets.PROD_BOT_VPS_HOST }} >> ~/.ssh/known_hosts
 
       - name: Pull, restart service
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag || 'latest' }}
         run: |
           ssh deploy@${{ secrets.PROD_BOT_VPS_HOST }} \
             "cd /opt/subscription && \
-            export IMAGE_TAG=${{ inputs.image_tag || 'latest' }} && \
+            export IMAGE_TAG=${IMAGE_TAG} && \
             docker compose -f docker-compose.yml pull remnawave-subscription-page && \
             docker compose -f docker-compose.yml \
                 up -d --no-deps --force-recreate remnawave-subscription-page"

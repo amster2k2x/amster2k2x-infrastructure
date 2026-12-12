@@ -179,6 +179,10 @@ jobs:
           else
             VERSION=$(jq -r '${{ inputs.version_jq_path }}' ${{ inputs.version_file }})
           fi
+          if [[ -z "$VERSION" || "$VERSION" == "null" || ! "$VERSION" =~ ^[0-9A-Za-z_][0-9A-Za-z._-]{0,127}$ ]]; then
+            echo "::error::Invalid version extracted from version file"
+            exit 1
+          fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
  
       - name: Record build time
@@ -309,6 +313,10 @@ jobs:
           else
             VERSION=$(jq -r '${{ inputs.version_jq_path }}' ${{ inputs.version_file }})
           fi
+          if [[ -z "$VERSION" || "$VERSION" == "null" || ! "$VERSION" =~ ^[0-9A-Za-z_][0-9A-Za-z._-]{0,127}$ ]]; then
+            echo "::error::Invalid version extracted from version file"
+            exit 1
+          fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Set repo slug
@@ -380,7 +388,10 @@ jobs:
           docker buildx imagetools create $DH_TAGS $DH_DIGEST_ARGS
 
       - name: Inspect
-        run: docker buildx imagetools inspect ${{ inputs.image }}:${{ steps.get-version.outputs.version }}
+        env:
+          IMAGE: ${{ inputs.image }}
+          VERSION: ${{ steps.get-version.outputs.version }}
+        run: docker buildx imagetools inspect "${IMAGE}:${VERSION}"
 
   scan-images:
     name: Scan images
