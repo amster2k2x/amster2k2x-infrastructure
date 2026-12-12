@@ -1,0 +1,36 @@
+name: CI — workflow & script tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Run workflow & script tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run workflow validation tests
+        run: ruby scripts/tests/test-workflows.rb
+
+      - name: Run blue-green-switch tests
+        run: bash scripts/tests/test-blue-green-switch.sh
+
+      - name: Run sync-fork tests
+        run: bash scripts/tests/test-sync-fork.sh
+
+      - name: Run reregister-telegram-webhook tests
+        run: bash scripts/tests/test-reregister-webhook.sh

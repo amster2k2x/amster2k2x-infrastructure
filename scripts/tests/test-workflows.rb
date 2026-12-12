@@ -979,6 +979,31 @@ if build_node_data && node_compose_path.exist?
   )
 end
 
+# 14. CI workflow runs all test suites on PRs and pushes to main
+_ci_raw, ci_data = load_workflow('ci.yml')
+if ci_data
+  on_cfg = workflow_on(ci_data)
+  assert(on_cfg.key?('pull_request'), 'ci.yml must trigger on pull_request')
+  assert_equal(['main'], on_cfg.dig('push', 'branches'), 'ci.yml must trigger on push to main')
+  ci_steps = ci_data.dig('jobs', 'test', 'steps') || []
+  checkout_step = ci_steps.find { |s| s['uses']&.start_with?('actions/checkout@') }
+  assert_equal(
+    'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
+    checkout_step&.dig('uses'),
+    'ci.yml must pin actions/checkout'
+  )
+  assert_equal(false, checkout_step&.dig('with', 'persist-credentials'), 'ci.yml checkout persist-credentials must be false')
+  ci_runs = ci_steps.map { |s| s['run'].to_s }.join("\n")
+  %w[
+    scripts/tests/test-workflows.rb
+    scripts/tests/test-blue-green-switch.sh
+    scripts/tests/test-sync-fork.sh
+    scripts/tests/test-reregister-webhook.sh
+  ].each do |test_script|
+    assert(ci_runs.include?(test_script), "ci.yml must run #{test_script}")
+  end
+end
+
 if $failures.empty?
   puts 'ALL WORKFLOW TESTS PASSED'
   exit 0
