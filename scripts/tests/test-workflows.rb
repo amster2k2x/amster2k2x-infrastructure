@@ -123,6 +123,28 @@ if deploy_data
 
   apply_step = deploy_steps.find { |s| s['name'] == 'Terraform apply' }
   assert_equal('apply', apply_step&.dig('id'), 'Terraform apply step id')
+  assert_equal('terraform apply tfplan', apply_step&.dig('run').to_s.strip, 'Terraform apply must apply saved tfplan')
+
+  start_step = deploy_steps.find { |s| s['name'] == 'Start app services' }
+  assert(
+    !start_step&.dig('run').to_s.include?('services-stable'),
+    'Start app services must not duplicate aws ecs wait services-stable'
+  )
+
+  wait_step = deploy_steps.find { |s| s['name'] == 'Wait for ECS services to be stable' }
+  wait_run = wait_step&.dig('run').to_s
+  assert(
+    wait_run.include?('--services panel bot cabinet subscription node'),
+    'Wait for ECS services to be stable must wait on all 5 services in one call'
+  )
+  assert(!wait_run.include?('sleep 300'), 'Wait for ECS services to be stable must not sleep 300s')
+
+  smoke_step = deploy_steps.find { |s| s['name'] == 'Smoke tests' }
+  smoke_run = smoke_step&.dig('run').to_s
+  assert(
+    smoke_run.include?('--retry') && smoke_run.include?('--retry-all-errors'),
+    'Smoke tests must use curl --retry and --retry-all-errors'
+  )
 
   auto_destroy_step = deploy_steps.find { |s| s['name'] == 'Terraform destroy (auto)' }
   assert(!auto_destroy_step.nil?, 'deploy-test.yml must have Terraform destroy (auto) step')
