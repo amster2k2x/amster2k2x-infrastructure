@@ -100,13 +100,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Debug OIDC token claims
-        working-directory: .
-        run: |
-          TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r '.value')
-          echo "$TOKEN" | cut -d. -f2 | base64 -d 2>/dev/null | jq '{sub, aud}'
-
       # Hop 1: GitHub OIDC -> hub role, in cicd-runner-account.
       # This role can do nothing except assume the next role.
       - name: Assume cicd-runner hub role
@@ -182,42 +175,7 @@ jobs:
           TF_VAR_workload_account_state_bucket: ${{ secrets.TF_BOOTSTRAP_STATE_BUCKET }}
 
       - name: Run db-tools restore
-        run: |
-          TASK_DEF=$(terraform output -raw db_tools_task_definition_arn)
-          SUBNETS=$(terraform output -json private_app_subnet_ids | jq -r 'join(",")')
-          SG=$(terraform output -raw ecs_tasks_sg_id)
-
-          TASK_ARN=$(aws ecs run-task \
-            --cluster amster2k2x-test \
-            --task-definition "$TASK_DEF" \
-            --launch-type FARGATE \
-            --network-configuration "awsvpcConfiguration={subnets=[$SUBNETS],securityGroups=[$SG],assignPublicIp=DISABLED}" \
-            --overrides '{"containerOverrides":[{"name":"db-tools","command":["/scripts/restore.sh"]}]}' \
-            --query 'tasks[0].taskArn' \
-            --output text)
-
-          if [ -z "$TASK_ARN" ] || [ "$TASK_ARN" = "None" ]; then
-            echo "::error::run-task did not start a restore task"
-            exit 1
-          fi
-
-          echo "Restore task: $TASK_ARN"
-          aws ecs wait tasks-stopped --cluster amster2k2x-test --tasks "$TASK_ARN"
-
-          DETAILS=$(aws ecs describe-tasks \
-            --cluster amster2k2x-test \
-            --tasks "$TASK_ARN" \
-            --query 'tasks[0].{stopCode:stopCode,stoppedReason:stoppedReason,containers:containers[*].{name:name,exitCode:exitCode,reason:reason}}' \
-            --output json)
-          echo "$DETAILS"
-
-          EXIT_CODE=$(echo "$DETAILS" | jq -r '.containers[0].exitCode')
-
-          if [ -z "$EXIT_CODE" ] || [ "$EXIT_CODE" = "null" ] || [ "$EXIT_CODE" != "0" ]; then
-            echo "::error::db-tools restore failed with exit code $EXIT_CODE"
-            exit 1
-          fi
-          echo "Restore complete."
+        run: ../../scripts/run-db-tools.sh restore
 
       - name: Start app services
         run: |
@@ -307,57 +265,11 @@ jobs:
           echo "| Sub page| https://sub.test.amster2k2x.mywire.org   |" >> $GITHUB_STEP_SUMMARY
           echo "| Bot | https://bot.test.amster2k2x.mywire.org   |" >> $GITHUB_STEP_SUMMARY
 
-      - name: Print environment URLs
-        if: ${{ inputs.auto_destroy == false }}
-        run: |
-          echo "### Test environment is running" >> $GITHUB_STEP_SUMMARY
-          echo "| Service | URL |" >> $GITHUB_STEP_SUMMARY
-          echo "|---------|-----|" >> $GITHUB_STEP_SUMMARY
-          echo "| Panel   | https://panel.test.amster2k2x.mywire.org |" >> $GITHUB_STEP_SUMMARY
-          echo "| Sub page| https://sub.test.amster2k2x.mywire.org   |" >> $GITHUB_STEP_SUMMARY
-          echo "| Bot | https://bot.test.amster2k2x.mywire.org   |" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "Run **destroy-test.yml** when done." >> $GITHUB_STEP_SUMMARY
-
       # ── auto_destroy path: no approval, destroy immediately ──────
       - name: Run db-tools backup (auto-destroy)
         id: auto-backup
         if: ${{ inputs.auto_destroy }}
-        run: |
-          TASK_DEF=$(terraform output -raw db_tools_task_definition_arn)
-          SUBNETS=$(terraform output -json private_app_subnet_ids | jq -r 'join(",")')
-          SG=$(terraform output -raw ecs_tasks_sg_id)
-
-          TASK_ARN=$(aws ecs run-task \
-            --cluster amster2k2x-test \
-            --task-definition "$TASK_DEF" \
-            --launch-type FARGATE \
-            --network-configuration "awsvpcConfiguration={subnets=[$SUBNETS],securityGroups=[$SG],assignPublicIp=DISABLED}" \
-            --overrides '{"containerOverrides":[{"name":"db-tools","command":["/scripts/backup.sh"]}]}' \
-            --query 'tasks[0].taskArn' \
-            --output text)
-
-          if [ -z "$TASK_ARN" ] || [ "$TASK_ARN" = "None" ]; then
-            echo "::error::run-task did not start a backup task"
-            exit 1
-          fi
-
-          echo "Backup task: $TASK_ARN"
-          aws ecs wait tasks-stopped --cluster amster2k2x-test --tasks "$TASK_ARN"
-
-          DETAILS=$(aws ecs describe-tasks \
-            --cluster amster2k2x-test \
-            --tasks "$TASK_ARN" \
-            --query 'tasks[0].{stopCode:stopCode,stoppedReason:stoppedReason,containers:containers[*].{name:name,exitCode:exitCode,reason:reason}}' \
-            --output json)
-          echo "$DETAILS"
-
-          EXIT_CODE=$(echo "$DETAILS" | jq -r '.containers[0].exitCode')
-          if [ -z "$EXIT_CODE" ] || [ "$EXIT_CODE" = "null" ] || [ "$EXIT_CODE" != "0" ]; then
-            echo "::error::db-tools backup failed before auto-destroy — exitCode: $EXIT_CODE"
-            exit 1
-          fi
-          echo "Backup complete — safe to destroy."
+        run: ../../scripts/run-db-tools.sh backup
 
       - name: Terraform destroy (auto)
         id: auto-destroy
@@ -470,36 +382,7 @@ jobs:
           TF_VAR_workload_account_state_bucket: ${{ secrets.TF_BOOTSTRAP_STATE_BUCKET }}
 
       - name: Run db-tools backup
-        run: |
-          TASK_DEF=$(terraform output -raw db_tools_task_definition_arn)
-          SUBNETS=$(terraform output -json private_app_subnet_ids | jq -r 'join(",")')
-          SG=$(terraform output -raw ecs_tasks_sg_id)
-
-          TASK_ARN=$(aws ecs run-task \
-            --cluster amster2k2x-test \
-            --task-definition "$TASK_DEF" \
-            --launch-type FARGATE \
-            --network-configuration "awsvpcConfiguration={subnets=[$SUBNETS],securityGroups=[$SG],assignPublicIp=DISABLED}" \
-            --overrides '{"containerOverrides":[{"name":"db-tools","command":["/scripts/backup.sh"]}]}' \
-            --query 'tasks[0].taskArn' \
-            --output text)
-
-          echo "Backup task: $TASK_ARN"
-          aws ecs wait tasks-stopped --cluster amster2k2x-test --tasks "$TASK_ARN"
-
-          DETAILS=$(aws ecs describe-tasks \
-            --cluster amster2k2x-test \
-            --tasks "$TASK_ARN" \
-            --query 'tasks[0].{stopCode:stopCode,stoppedReason:stoppedReason,containers:containers[*].{name:name,exitCode:exitCode,reason:reason}}' \
-            --output json)
-          echo "$DETAILS"
-
-          EXIT_CODE=$(echo "$DETAILS" | jq -r '.containers[0].exitCode')
-          if [ "$EXIT_CODE" = "null" ] || [ "$EXIT_CODE" != "0" ]; then
-            echo "::error::db-tools backup failed before destroy — exitCode: $EXIT_CODE"
-            exit 1
-          fi
-          echo "Backup complete — safe to destroy."
+        run: ../../scripts/run-db-tools.sh backup
 
       - name: Terraform destroy
         run: terraform destroy -auto-approve

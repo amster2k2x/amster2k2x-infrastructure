@@ -42,51 +42,20 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 10
     steps:
-      - name: Install SSH key
-        uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+      - name: Checkout deploy-node action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ssh-private-key: ${{ secrets.PROD_SSH_KEY }}
-
-      - name: Add host to known_hosts
-        run: |
-          KNOWN_HOSTS="$(mktemp "${RUNNER_TEMP:-/tmp}/known_hosts.XXXXXX")"
-          chmod 600 "$KNOWN_HOSTS"
-          ssh-keyscan -T 10 -H ${{ secrets.PROD_NODE_01_HOST }} > "$KNOWN_HOSTS"
-          if [ ! -s "$KNOWN_HOSTS" ]; then
-            echo "::error::ssh-keyscan returned no host keys"
-            exit 1
-          fi
-          echo "SSH_KNOWN_HOSTS=${KNOWN_HOSTS}" >> "$GITHUB_ENV"
+          sparse-checkout: .github/actions
+          persist-credentials: false
 
       - name: Deploy node-01 (canary)
-        id: deploy
-        env:
-          IMAGE_TAG: ${{ inputs.image_tag || 'latest' }}
-        run: |
-          if [[ ! "$IMAGE_TAG" =~ ^[0-9A-Za-z_][0-9A-Za-z._-]{0,127}$ ]]; then
-            echo "::error::Invalid image_tag (allowed: [0-9A-Za-z._-], max 128 chars)"
-            exit 1
-          fi
-          ssh -o UserKnownHostsFile="$SSH_KNOWN_HOSTS" -o StrictHostKeyChecking=yes \
-            deploy@${{ secrets.PROD_NODE_01_HOST }} \
-            "cd /opt/remnanode && \
-             export IMAGE_TAG=${IMAGE_TAG} && \
-             docker compose pull remnanode && \
-             docker compose up -d --no-deps --force-recreate remnanode"
-
-      - name: Record result
-        if: always()
-        run: |
-          mkdir -p /tmp/node-results
-          echo "PROD_NODE_01_HOST:${{ steps.deploy.outcome }}" > /tmp/node-results/node-01.txt
-
-      - name: Upload result
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/deploy-node
         with:
-          name: node-result-node-01
-          path: /tmp/node-results/node-01.txt
-          retention-days: 1
+          node: node-01
+          host_secret_name: PROD_NODE_01_HOST
+          host: ${{ secrets.PROD_NODE_01_HOST }}
+          ssh_key: ${{ secrets.PROD_SSH_KEY }}
+          image_tag: ${{ inputs.image_tag || 'latest' }}
 
   notify-canary:
     needs: deploy-canary
@@ -129,51 +98,20 @@ jobs:
           - node: node-03
             host_secret: PROD_NODE_03_HOST
     steps:
-      - name: Install SSH key
-        uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+      - name: Checkout deploy-node action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ssh-private-key: ${{ secrets.PROD_SSH_KEY }}
-
-      - name: Add host to known_hosts
-        run: |
-          KNOWN_HOSTS="$(mktemp "${RUNNER_TEMP:-/tmp}/known_hosts.XXXXXX")"
-          chmod 600 "$KNOWN_HOSTS"
-          ssh-keyscan -T 10 -H ${{ secrets[matrix.host_secret] }} > "$KNOWN_HOSTS"
-          if [ ! -s "$KNOWN_HOSTS" ]; then
-            echo "::error::ssh-keyscan returned no host keys"
-            exit 1
-          fi
-          echo "SSH_KNOWN_HOSTS=${KNOWN_HOSTS}" >> "$GITHUB_ENV"
+          sparse-checkout: .github/actions
+          persist-credentials: false
 
       - name: Deploy ${{ matrix.node }}
-        id: deploy
-        env:
-          IMAGE_TAG: ${{ inputs.image_tag || 'latest' }}
-        run: |
-          if [[ ! "$IMAGE_TAG" =~ ^[0-9A-Za-z_][0-9A-Za-z._-]{0,127}$ ]]; then
-            echo "::error::Invalid image_tag (allowed: [0-9A-Za-z._-], max 128 chars)"
-            exit 1
-          fi
-          ssh -o UserKnownHostsFile="$SSH_KNOWN_HOSTS" -o StrictHostKeyChecking=yes \
-            deploy@${{ secrets[matrix.host_secret] }} \
-            "cd /opt/remnanode && \
-             export IMAGE_TAG=${IMAGE_TAG} && \
-             docker compose pull remnanode && \
-             docker compose up -d --no-deps --force-recreate remnanode"
-
-      - name: Record result
-        if: always()
-        run: |
-          mkdir -p /tmp/node-results
-          echo "${{ matrix.host_secret }}:${{ steps.deploy.outcome }}" > /tmp/node-results/${{ matrix.node }}.txt
-
-      - name: Upload result
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/deploy-node
         with:
-          name: node-result-${{ matrix.node }}
-          path: /tmp/node-results/${{ matrix.node }}.txt
-          retention-days: 1
+          node: ${{ matrix.node }}
+          host_secret_name: ${{ matrix.host_secret }}
+          host: ${{ secrets[matrix.host_secret] }}
+          ssh_key: ${{ secrets.PROD_SSH_KEY }}
+          image_tag: ${{ inputs.image_tag || 'latest' }}
 
   notify-wave-2:
     needs: deploy-wave-2
@@ -230,51 +168,20 @@ jobs:
           - node: node-12
             host_secret: PROD_NODE_12_HOST
     steps:
-      - name: Install SSH key
-        uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+      - name: Checkout deploy-node action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ssh-private-key: ${{ secrets.PROD_SSH_KEY }}
-
-      - name: Add host to known_hosts
-        run: |
-          KNOWN_HOSTS="$(mktemp "${RUNNER_TEMP:-/tmp}/known_hosts.XXXXXX")"
-          chmod 600 "$KNOWN_HOSTS"
-          ssh-keyscan -T 10 -H ${{ secrets[matrix.host_secret] }} > "$KNOWN_HOSTS"
-          if [ ! -s "$KNOWN_HOSTS" ]; then
-            echo "::error::ssh-keyscan returned no host keys"
-            exit 1
-          fi
-          echo "SSH_KNOWN_HOSTS=${KNOWN_HOSTS}" >> "$GITHUB_ENV"
+          sparse-checkout: .github/actions
+          persist-credentials: false
 
       - name: Deploy ${{ matrix.node }}
-        id: deploy
-        env:
-          IMAGE_TAG: ${{ inputs.image_tag || 'latest' }}
-        run: |
-          if [[ ! "$IMAGE_TAG" =~ ^[0-9A-Za-z_][0-9A-Za-z._-]{0,127}$ ]]; then
-            echo "::error::Invalid image_tag (allowed: [0-9A-Za-z._-], max 128 chars)"
-            exit 1
-          fi
-          ssh -o UserKnownHostsFile="$SSH_KNOWN_HOSTS" -o StrictHostKeyChecking=yes \
-            deploy@${{ secrets[matrix.host_secret] }} \
-            "cd /opt/remnanode && \
-             export IMAGE_TAG=${IMAGE_TAG} && \
-             docker compose pull remnanode && \
-             docker compose up -d --no-deps --force-recreate remnanode"
-
-      - name: Record result
-        if: always()
-        run: |
-          mkdir -p /tmp/node-results
-          echo "${{ matrix.host_secret }}:${{ steps.deploy.outcome }}" > /tmp/node-results/${{ matrix.node }}.txt
-
-      - name: Upload result
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/deploy-node
         with:
-          name: node-result-${{ matrix.node }}
-          path: /tmp/node-results/${{ matrix.node }}.txt
-          retention-days: 1
+          node: ${{ matrix.node }}
+          host_secret_name: ${{ matrix.host_secret }}
+          host: ${{ secrets[matrix.host_secret] }}
+          ssh_key: ${{ secrets.PROD_SSH_KEY }}
+          image_tag: ${{ inputs.image_tag || 'latest' }}
 
   notify-result:
     runs-on: ubuntu-latest

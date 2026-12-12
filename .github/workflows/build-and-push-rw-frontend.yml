@@ -3,10 +3,6 @@ name: Build Remnawave Frontend (reusable)
 on:
   workflow_call:
 
-env:
-  IMAGE: ghcr.io/amster2k2x/remnawave-frontend
-  DOCKERHUB_IMAGE: sammosdev/remnawave-frontend
-
 jobs:
   notify-tg-start:
     name: Notify Telegram about build start

@@ -96,23 +96,53 @@ if deploy_data
 
   restore_step = deploy_steps.find { |s| s['name'] == 'Run db-tools restore' }
   assert(!restore_step.nil?, 'deploy-test.yml must have Run db-tools restore step')
-  if restore_step
-    restore_run = restore_step['run'].to_s
-    assert(restore_run.include?('TASK_ARN') && restore_run.include?('"None"'), 'Run db-tools restore must guard missing TASK_ARN')
-    assert(restore_run.include?('"null"') && restore_run.include?('"0"'), 'Run db-tools restore must check EXIT_CODE against null and 0')
-    assert(restore_run.include?('exit 1'), 'Run db-tools restore must exit 1 on failure')
-    assert(!restore_run.include?('exit 0'), 'Run db-tools restore must not swallow failures with exit 0')
-  end
+  assert_equal(
+    '../../scripts/run-db-tools.sh restore',
+    restore_step&.dig('run').to_s.strip,
+    'Run db-tools restore must delegate to scripts/run-db-tools.sh restore'
+  )
 
   auto_backup_step = deploy_steps.find { |s| s['name'] == 'Run db-tools backup (auto-destroy)' }
   assert(!auto_backup_step.nil?, 'deploy-test.yml must have Run db-tools backup (auto-destroy) step')
   if auto_backup_step
     assert_equal('auto-backup', auto_backup_step['id'], 'Run db-tools backup (auto-destroy) id')
-    auto_backup_run = auto_backup_step['run'].to_s
-    assert(auto_backup_run.include?('TASK_ARN') && auto_backup_run.include?('"None"'), 'Run db-tools backup (auto-destroy) must guard missing TASK_ARN')
-    assert(auto_backup_run.include?('aws ecs describe-tasks'), 'Run db-tools backup (auto-destroy) must inspect task exit code via describe-tasks')
-    assert(auto_backup_run.include?('"null"') && auto_backup_run.include?('"0"'), 'Run db-tools backup (auto-destroy) must check EXIT_CODE against null and 0')
-    assert(auto_backup_run.include?('exit 1'), 'Run db-tools backup (auto-destroy) must exit 1 on failure')
+    assert_equal(
+      '../../scripts/run-db-tools.sh backup',
+      auto_backup_step['run'].to_s.strip,
+      'Run db-tools backup (auto-destroy) must delegate to scripts/run-db-tools.sh backup'
+    )
+  end
+
+  assert(deploy_steps.none? { |s| s['name'] == 'Debug OIDC token claims' }, 'deploy-test.yml must not keep Debug OIDC token claims step')
+  assert(deploy_steps.none? { |s| s['name'] == 'Print environment URLs' }, 'deploy-test.yml must not keep duplicate Print environment URLs step')
+
+  teardown_backup_step = (deploy_data.dig('jobs', 'teardown', 'steps') || []).find { |s| s['name'] == 'Run db-tools backup' }
+  assert_equal(
+    '../../scripts/run-db-tools.sh backup',
+    teardown_backup_step&.dig('run').to_s.strip,
+    'deploy-test.yml teardown backup must delegate to scripts/run-db-tools.sh backup'
+  )
+
+  _backup_raw, backup_data = load_workflow('backup-test.yml')
+  if backup_data
+    bk_step = (backup_data.dig('jobs', 'backup', 'steps') || []).find { |s| s['name'] == 'Run db-tools backup' }
+    assert_equal(
+      '../../scripts/run-db-tools.sh backup',
+      bk_step&.dig('run').to_s.strip,
+      'backup-test.yml must delegate to scripts/run-db-tools.sh backup'
+    )
+  end
+
+  _destroy_raw, destroy_data = load_workflow('destroy-test.yml')
+  if destroy_data
+    ds_step = (destroy_data.dig('jobs', 'destroy', 'steps') || []).find { |s| s['name'] == 'Run db-tools backup' }
+    ds_run = ds_step&.dig('run').to_s
+    assert(
+      ds_run.include?('../../scripts/run-db-tools.sh') &&
+        ds_run.include?('--allow-missing-outputs') &&
+        ds_run.include?('--force'),
+      'destroy-test.yml must delegate to scripts/run-db-tools.sh with --allow-missing-outputs and --force'
+    )
   end
 
   assert_equal(
@@ -485,17 +515,13 @@ if prod_nodes_data
   assert_equal('self-hosted', deploy_canary['runs-on'], 'deploy-canary runs-on')
   assert_equal(10, deploy_canary['timeout-minutes'], 'deploy-canary timeout-minutes')
   assert(deploy_canary['environment'].nil?, 'deploy-canary must not have environment gate (auto-deploy)')
-  canary_deploy_step = deploy_canary.dig('steps')&.find { |s| s['id'] == 'deploy' }
-  canary_ssh = canary_deploy_step&.dig('run').to_s
-  assert(canary_ssh.include?('PROD_NODE_01_HOST'), 'deploy-canary must target PROD_NODE_01_HOST')
-  assert_equal(
-    "${{ inputs.image_tag || 'latest' }}",
-    canary_deploy_step&.dig('env', 'IMAGE_TAG'),
-    'deploy-canary must pass IMAGE_TAG via env with latest fallback'
-  )
-  assert(!canary_ssh.include?('inputs.image_tag'), 'deploy-canary must not interpolate inputs.image_tag in run:')
-  canary_upload = deploy_canary.dig('steps')&.find { |s| s['uses']&.start_with?('actions/upload-artifact@') }
-  assert_equal('node-result-node-01', canary_upload&.dig('with', 'name'), 'deploy-canary upload artifact name')
+  canary_deploy_step = deploy_canary.dig('steps')&.find { |s| s['uses'] == './.github/actions/deploy-node' }
+  assert(!canary_deploy_step.nil?, 'deploy-canary must use ./.github/actions/deploy-node')
+  assert_equal('node-01', canary_deploy_step&.dig('with', 'node'), 'deploy-canary node')
+  assert_equal('PROD_NODE_01_HOST', canary_deploy_step&.dig('with', 'host_secret_name'), 'deploy-canary host_secret_name')
+  assert_equal('${{ secrets.PROD_NODE_01_HOST }}', canary_deploy_step&.dig('with', 'host'), 'deploy-canary host')
+  assert_equal('${{ secrets.PROD_SSH_KEY }}', canary_deploy_step&.dig('with', 'ssh_key'), 'deploy-canary ssh_key')
+  assert_equal("${{ inputs.image_tag || 'latest' }}", canary_deploy_step&.dig('with', 'image_tag'), 'deploy-canary image_tag')
 
   notify_canary = jobs['notify-canary'] || {}
   assert_equal(['deploy-canary'], Array(notify_canary['needs']), 'notify-canary needs')
@@ -517,14 +543,13 @@ if prod_nodes_data
     { 'node' => 'node-03', 'host_secret' => 'PROD_NODE_03_HOST' }
   ]
   assert_equal(expected_wave2, deploy_wave2.dig('strategy', 'matrix', 'include'), 'deploy-wave-2 matrix')
-  wave2_deploy_step = deploy_wave2.dig('steps')&.find { |s| s['id'] == 'deploy' }
-  wave2_ssh = wave2_deploy_step&.dig('run').to_s
-  assert_equal(
-    "${{ inputs.image_tag || 'latest' }}",
-    wave2_deploy_step&.dig('env', 'IMAGE_TAG'),
-    'deploy-wave-2 must pass IMAGE_TAG via env with latest fallback'
-  )
-  assert(!wave2_ssh.include?('inputs.image_tag'), 'deploy-wave-2 must not interpolate inputs.image_tag in run:')
+  wave2_deploy_step = deploy_wave2.dig('steps')&.find { |s| s['uses'] == './.github/actions/deploy-node' }
+  assert(!wave2_deploy_step.nil?, 'deploy-wave-2 must use ./.github/actions/deploy-node')
+  assert_equal('${{ matrix.node }}', wave2_deploy_step&.dig('with', 'node'), 'deploy-wave-2 node')
+  assert_equal('${{ matrix.host_secret }}', wave2_deploy_step&.dig('with', 'host_secret_name'), 'deploy-wave-2 host_secret_name')
+  assert_equal('${{ secrets[matrix.host_secret] }}', wave2_deploy_step&.dig('with', 'host'), 'deploy-wave-2 host')
+  assert_equal('${{ secrets.PROD_SSH_KEY }}', wave2_deploy_step&.dig('with', 'ssh_key'), 'deploy-wave-2 ssh_key')
+  assert_equal("${{ inputs.image_tag || 'latest' }}", wave2_deploy_step&.dig('with', 'image_tag'), 'deploy-wave-2 image_tag')
 
   notify_wave2 = jobs['notify-wave-2'] || {}
   assert_equal(['deploy-wave-2'], Array(notify_wave2['needs']), 'notify-wave-2 needs')
@@ -547,14 +572,13 @@ if prod_nodes_data
     { 'node' => "node-#{num}", 'host_secret' => "PROD_NODE_#{num}_HOST" }
   end
   assert_equal(expected_fleet, deploy_fleet.dig('strategy', 'matrix', 'include'), 'deploy-fleet matrix')
-  fleet_deploy_step = deploy_fleet.dig('steps')&.find { |s| s['id'] == 'deploy' }
-  fleet_ssh = fleet_deploy_step&.dig('run').to_s
-  assert_equal(
-    "${{ inputs.image_tag || 'latest' }}",
-    fleet_deploy_step&.dig('env', 'IMAGE_TAG'),
-    'deploy-fleet must pass IMAGE_TAG via env with latest fallback'
-  )
-  assert(!fleet_ssh.include?('inputs.image_tag'), 'deploy-fleet must not interpolate inputs.image_tag in run:')
+  fleet_deploy_step = deploy_fleet.dig('steps')&.find { |s| s['uses'] == './.github/actions/deploy-node' }
+  assert(!fleet_deploy_step.nil?, 'deploy-fleet must use ./.github/actions/deploy-node')
+  assert_equal('${{ matrix.node }}', fleet_deploy_step&.dig('with', 'node'), 'deploy-fleet node')
+  assert_equal('${{ matrix.host_secret }}', fleet_deploy_step&.dig('with', 'host_secret_name'), 'deploy-fleet host_secret_name')
+  assert_equal('${{ secrets[matrix.host_secret] }}', fleet_deploy_step&.dig('with', 'host'), 'deploy-fleet host')
+  assert_equal('${{ secrets.PROD_SSH_KEY }}', fleet_deploy_step&.dig('with', 'ssh_key'), 'deploy-fleet ssh_key')
+  assert_equal("${{ inputs.image_tag || 'latest' }}", fleet_deploy_step&.dig('with', 'image_tag'), 'deploy-fleet image_tag')
 
   all_nodes = [{ 'node' => 'node-01', 'host_secret' => 'PROD_NODE_01_HOST' }] +
               Array(deploy_wave2.dig('strategy', 'matrix', 'include')) +
@@ -580,10 +604,12 @@ if prod_nodes_data
   assert(sum_run.include?('[ -e "$f" ] || continue'), 'notify-result summarize must guard empty glob')
   assert(sum_run.include?('Stopped at Approval Gate'), 'notify-result summarize must distinguish Stopped at Approval Gate')
 
+  check_local_uses_and_checkout('deploy-prod-nodes.yml', prod_nodes_data)
+
   jobs.each do |job_name, job|
     (job['steps'] || []).each do |step|
       uses = step['uses']
-      next unless uses
+      next unless uses && !uses.start_with?('./')
 
       assert(
         uses.match?(/\A[^@]+@[0-9a-f]{40}\z/),
@@ -839,14 +865,34 @@ end
   )
 end
 
-if prod_nodes_data
-  %w[deploy-canary deploy-wave-2 deploy-fleet].each do |job_name|
-    dep_step = prod_nodes_data.dig('jobs', job_name, 'steps')&.find { |s| s['id'] == 'deploy' }
-    assert(
-      dep_step&.dig('run').to_s.include?(TAG_REGEX),
-      "deploy-prod-nodes.yml #{job_name} deploy step must validate IMAGE_TAG with OCI tag regex"
-    )
+deploy_node_action_path = ROOT.join('.github', 'actions', 'deploy-node', 'action.yml')
+assert(deploy_node_action_path.exist?, '.github/actions/deploy-node/action.yml must exist')
+if deploy_node_action_path.exist?
+  action_data = YAML.safe_load(deploy_node_action_path.read)
+  action_steps = action_data.dig('runs', 'steps') || []
+  action_steps.each do |step|
+    uses = step['uses']
+    next unless uses
+
+    assert(uses.match?(/\A[^@]+@[0-9a-f]{40}\z/), "deploy-node action #{uses} must be pinned to a 40-char SHA")
   end
+  dep_step = action_steps.find { |s| s['id'] == 'deploy' }
+  assert(dep_step&.dig('run').to_s.include?(TAG_REGEX), 'deploy-node action deploy step must validate IMAGE_TAG with OCI tag regex')
+  assert_equal("${{ inputs.image_tag || 'latest' }}", dep_step&.dig('env', 'IMAGE_TAG'), 'deploy-node action deploy step must pass IMAGE_TAG via env')
+  keyscan_step = action_steps.find { |s| s['run'].to_s.include?('ssh-keyscan') }
+  assert(
+    keyscan_step&.dig('run').to_s.include?('mktemp') &&
+      keyscan_step&.dig('run').to_s.include?('[ ! -s "$KNOWN_HOSTS" ]') &&
+      keyscan_step&.dig('run').to_s.include?('SSH_KNOWN_HOSTS='),
+    'deploy-node action ssh-keyscan must use checked mktemp SSH_KNOWN_HOSTS file'
+  )
+  assert(
+    dep_step&.dig('run').to_s.include?('-o UserKnownHostsFile="$SSH_KNOWN_HOSTS"') &&
+      dep_step&.dig('run').to_s.include?('-o StrictHostKeyChecking=yes'),
+    'deploy-node action ssh must use SSH_KNOWN_HOSTS and StrictHostKeyChecking=yes'
+  )
+  upload_step = action_steps.find { |s| s['uses']&.start_with?('actions/upload-artifact@') }
+  assert_equal('node-result-${{ inputs.node }}', upload_step&.dig('with', 'name'), 'deploy-node action upload artifact name')
 end
 
 # Behavioral bash check of the exact validation regex
@@ -1019,6 +1065,7 @@ if ci_data
     scripts/tests/test-blue-green-switch.sh
     scripts/tests/test-sync-fork.sh
     scripts/tests/test-reregister-webhook.sh
+    scripts/tests/test-run-db-tools.sh
   ].each do |test_script|
     assert(ci_runs.include?(test_script), "ci.yml must run #{test_script}")
   end
@@ -1060,6 +1107,23 @@ if fe_data
     has_checkout = steps.any? { |s| s['uses'].to_s.start_with?('actions/checkout@') }
     assert(!has_checkout, "build-and-push-rw-frontend.yml #{job_name} must not checkout source code")
   end
+end
+
+# 16. Unused template inputs and dead frontend env vars are removed
+if build_tpl_data
+  tpl_inputs = workflow_on(build_tpl_data).dig('workflow_call', 'inputs') || {}
+  %w[version_jq_path matrix_json frontend_artifact_name frontend_artifact_path metadata_git_branch].each do |unused_input|
+    assert(!tpl_inputs.key?(unused_input), "build-and-push-template.yml must not declare unused input #{unused_input}")
+  end
+end
+
+if apps_tpl_data
+  apps_inputs = workflow_on(apps_tpl_data).dig('workflow_call', 'inputs') || {}
+  assert(!apps_inputs.key?('health_header'), 'deploy-prod-apps-template.yml must not declare unused input health_header')
+end
+
+if fe_data
+  assert(fe_data['env'].nil?, 'build-and-push-rw-frontend.yml must not declare unused top-level env block')
 end
 
 if $failures.empty?
