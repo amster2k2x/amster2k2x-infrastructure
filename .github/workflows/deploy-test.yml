@@ -382,6 +382,7 @@ jobs:
           TF_VAR_workload_account_state_bucket: ${{ secrets.TF_BOOTSTRAP_STATE_BUCKET }}
 
       - name: Run db-tools backup
+        id: backup
         run: ../../scripts/run-db-tools.sh backup
 
       - name: Terraform destroy
@@ -400,7 +401,7 @@ jobs:
           message: |
             ${{ job.status == 'success' && '🗑️ <b>Test Environment Torn Down</b>' || '❌ <b>Teardown Failed</b>' }}
 
-            • Backup saved ✓
+            • Backup saved ${{ steps.backup.outcome == 'success' && '✓' || '✗' }}
             • Infrastructure destroyed ${{ job.status == 'success' && '✓' || '✗' }}
             • Approved by: ${{ github.actor }}
 

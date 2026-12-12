@@ -116,11 +116,19 @@ if deploy_data
   assert(deploy_steps.none? { |s| s['name'] == 'Debug OIDC token claims' }, 'deploy-test.yml must not keep Debug OIDC token claims step')
   assert(deploy_steps.none? { |s| s['name'] == 'Print environment URLs' }, 'deploy-test.yml must not keep duplicate Print environment URLs step')
 
-  teardown_backup_step = (deploy_data.dig('jobs', 'teardown', 'steps') || []).find { |s| s['name'] == 'Run db-tools backup' }
+  teardown_steps = deploy_data.dig('jobs', 'teardown', 'steps') || []
+  teardown_backup_step = teardown_steps.find { |s| s['name'] == 'Run db-tools backup' }
+  assert_equal('backup', teardown_backup_step&.dig('id'), 'deploy-test.yml teardown backup id')
   assert_equal(
     '../../scripts/run-db-tools.sh backup',
     teardown_backup_step&.dig('run').to_s.strip,
     'deploy-test.yml teardown backup must delegate to scripts/run-db-tools.sh backup'
+  )
+  teardown_notify_step = teardown_steps.find { |s| s['name'] == 'Send Telegram — environment destroyed' }
+  teardown_msg = teardown_notify_step&.dig('with', 'message').to_s
+  assert(
+    teardown_msg.include?("steps.backup.outcome == 'success'") && !teardown_msg.include?('• Backup saved ✓'),
+    'deploy-test.yml teardown alert must reflect actual backup outcome'
   )
 
   _backup_raw, backup_data = load_workflow('backup-test.yml')
@@ -924,6 +932,21 @@ if prod_sub_data
     { 'group' => 'deploy-prod-PROD_BOT_VPS_HOST', 'cancel-in-progress' => false },
     prod_sub_data.dig('jobs', 'deploy-sub', 'concurrency'),
     'deploy-prod-sub.yml deploy-sub concurrency'
+  )
+  sub_start_msg = prod_sub_data.dig('jobs', 'notify-start', 'steps', 0, 'with', 'message').to_s
+  assert_equal(
+    1,
+    sub_start_msg.scan('Prod Subscription Page Deploy Started').size,
+    'deploy-prod-sub.yml notify-start must not duplicate banner'
+  )
+  assert(
+    sub_start_msg.include?("inputs.image_tag || 'latest'"),
+    'deploy-prod-sub.yml notify-start must fallback image_tag to latest'
+  )
+  sub_result_msg = prod_sub_data.dig('jobs', 'notify-result', 'steps', 0, 'with', 'message').to_s
+  assert(
+    sub_result_msg.include?("inputs.image_tag || 'latest'"),
+    'deploy-prod-sub.yml notify-result must fallback image_tag to latest'
   )
 end
 

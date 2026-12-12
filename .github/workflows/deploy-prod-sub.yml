@@ -33,8 +33,7 @@ jobs:
             <b>Service:</b> Subscription Page
             <b>Strategy:</b> Simple (pull → down → up)
             <b>Trigger:</b> ${{ github.event_name }} by ${{ github.actor }}
-            <b>Tag:</b> <code>${{ inputs.image_tag }}</code>
-            🔄 <b>Prod Subscription Page Deploy Started</b>
+            <b>Tag:</b> <code>${{ inputs.image_tag || 'latest' }}</code>
 
   deploy-sub:
     runs-on: self-hosted
@@ -96,6 +95,6 @@ jobs:
             ${{ needs.deploy-sub.result == 'success' && '✅ <b>Prod Sub Deploy Succeeded</b>' || '❌ <b>Prod Sub Deploy FAILED</b>' }}
 
             <b>Service:</b> Subscription Page
-            <b>Tag:</b> <code>${{ inputs.image_tag }}</code>
+            <b>Tag:</b> <code>${{ inputs.image_tag || 'latest' }}</code>
 
             🔗 <a href="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}">View Run</a>
