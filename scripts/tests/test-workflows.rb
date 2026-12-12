@@ -782,24 +782,22 @@ end
 
 _build_tpl_raw, build_tpl_data = load_workflow('build-and-push-template.yml')
 if build_tpl_data
-  %w[prepare merge-manifests].each do |job_name|
-    ver_step = build_tpl_data.dig('jobs', job_name, 'steps')&.find { |s| s['id'] == 'get-version' }
-    ver_run = ver_step&.dig('run').to_s
-    assert(
-      ver_run.include?(TAG_REGEX) && ver_run.include?('"null"'),
-      "build-and-push-template.yml #{job_name} get-version must validate VERSION with OCI tag regex and reject null"
-    )
-  end
+  ver_step = build_tpl_data.dig('jobs', 'prepare', 'steps')&.find { |s| s['id'] == 'get-version' }
+  ver_run = ver_step&.dig('run').to_s
+  assert(
+    ver_run.include?(TAG_REGEX) && ver_run.include?('"null"'),
+    'build-and-push-template.yml prepare get-version must validate VERSION with OCI tag regex and reject null'
+  )
 
   inspect_step = build_tpl_data.dig('jobs', 'merge-manifests', 'steps')&.find { |s| s['name'] == 'Inspect' }
   assert(!inspect_step.nil?, 'build-and-push-template.yml merge-manifests must have Inspect step')
   if inspect_step
     assert(
-      !inspect_step['run'].to_s.include?('steps.get-version.outputs.version'),
-      'build-and-push-template.yml Inspect must not interpolate steps.get-version.outputs.version in run:'
+      !inspect_step['run'].to_s.include?('needs.prepare.outputs.version'),
+      'build-and-push-template.yml Inspect must not interpolate needs.prepare.outputs.version in run:'
     )
     assert_equal(
-      '${{ steps.get-version.outputs.version }}',
+      '${{ needs.prepare.outputs.version }}',
       inspect_step.dig('env', 'VERSION'),
       'build-and-push-template.yml Inspect must pass VERSION via env'
     )
@@ -1023,6 +1021,44 @@ if ci_data
     scripts/tests/test-reregister-webhook.sh
   ].each do |test_script|
     assert(ci_runs.include?(test_script), "ci.yml must run #{test_script}")
+  end
+end
+
+# 15. Build workflows avoid redundant checkouts and double Trivy scans
+if build_tpl_data
+  %w[notify-tg-start merge-manifests].each do |job_name|
+    steps = build_tpl_data.dig('jobs', job_name, 'steps') || []
+    has_checkout = steps.any? { |s| s['uses'].to_s.start_with?('actions/checkout@') }
+    assert(!has_checkout, "build-and-push-template.yml #{job_name} must not checkout source code")
+  end
+
+  merge_job = build_tpl_data.dig('jobs', 'merge-manifests') || {}
+  assert_equal(
+    %w[build-images prepare],
+    Array(merge_job['needs']).sort,
+    'build-and-push-template.yml merge-manifests needs'
+  )
+  assert(
+    (merge_job['steps'] || []).none? { |s| s['id'] == 'get-version' },
+    'build-and-push-template.yml merge-manifests must reuse prepare version instead of re-extracting'
+  )
+
+  scan_job = build_tpl_data.dig('jobs', 'scan-images') || {}
+  assert(scan_job['permissions'].nil?, 'build-and-push-template.yml scan-images must not request unused permissions')
+  trivy_steps = (scan_job['steps'] || []).select { |s| s['uses'].to_s.start_with?('aquasecurity/trivy-action@') }
+  assert_equal(1, trivy_steps.size, 'build-and-push-template.yml scan-images must run a single Trivy step')
+  assert_equal(
+    'CRITICAL,HIGH',
+    trivy_steps.first&.dig('with', 'severity'),
+    'build-and-push-template.yml Trivy step severity'
+  )
+end
+
+if fe_data
+  %w[notify-tg-start notify-tg-result].each do |job_name|
+    steps = fe_data.dig('jobs', job_name, 'steps') || []
+    has_checkout = steps.any? { |s| s['uses'].to_s.start_with?('actions/checkout@') }
+    assert(!has_checkout, "build-and-push-rw-frontend.yml #{job_name} must not checkout source code")
   end
 end
 

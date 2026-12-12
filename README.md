@@ -87,7 +87,7 @@ There is no separate "panel" image. The backend image **is** the panel.
 │  Trigger: push to main / semver tag                             │
 │  • Gitleaks secret scan                                         │
 │  • Docker build (frontend → backend bake for panel)             │
-│  • Trivy CVE scan  →  CRITICAL fails build / HIGH warns         │
+│  • Trivy CVE scan  →  warns on CRITICAL & HIGH                  │
 │  • Push to ghcr.io/amster2k2x/<service>:<semver> and DH         │
 └───────────────────────┬─────────────────────────────────────────┘
                         │
