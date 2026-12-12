@@ -194,6 +194,11 @@ jobs:
             --query 'tasks[0].taskArn' \
             --output text)
 
+          if [ -z "$TASK_ARN" ] || [ "$TASK_ARN" = "None" ]; then
+            echo "::error::run-task did not start a restore task"
+            exit 1
+          fi
+
           echo "Restore task: $TASK_ARN"
           aws ecs wait tasks-stopped --cluster amster2k2x-test --tasks "$TASK_ARN"
 
@@ -206,9 +211,9 @@ jobs:
 
           EXIT_CODE=$(echo "$DETAILS" | jq -r '.containers[0].exitCode')
 
-          if [ "$EXIT_CODE" != "0" ]; then
+          if [ -z "$EXIT_CODE" ] || [ "$EXIT_CODE" = "null" ] || [ "$EXIT_CODE" != "0" ]; then
             echo "::error::db-tools restore failed with exit code $EXIT_CODE"
-            exit 0
+            exit 1
           fi
           echo "Restore complete."
 
@@ -341,8 +346,27 @@ jobs:
             --query 'tasks[0].taskArn' \
             --output text)
 
+          if [ -z "$TASK_ARN" ] || [ "$TASK_ARN" = "None" ]; then
+            echo "::error::run-task did not start a backup task"
+            exit 1
+          fi
+
           echo "Backup task: $TASK_ARN"
           aws ecs wait tasks-stopped --cluster amster2k2x-test --tasks "$TASK_ARN"
+
+          DETAILS=$(aws ecs describe-tasks \
+            --cluster amster2k2x-test \
+            --tasks "$TASK_ARN" \
+            --query 'tasks[0].{stopCode:stopCode,stoppedReason:stoppedReason,containers:containers[*].{name:name,exitCode:exitCode,reason:reason}}' \
+            --output json)
+          echo "$DETAILS"
+
+          EXIT_CODE=$(echo "$DETAILS" | jq -r '.containers[0].exitCode')
+          if [ -z "$EXIT_CODE" ] || [ "$EXIT_CODE" = "null" ] || [ "$EXIT_CODE" != "0" ]; then
+            echo "::error::db-tools backup failed before auto-destroy — exitCode: $EXIT_CODE"
+            exit 1
+          fi
+          echo "Backup complete — safe to destroy."
 
       - name: Terraform destroy (auto)
         if: ${{ inputs.auto_destroy }}
