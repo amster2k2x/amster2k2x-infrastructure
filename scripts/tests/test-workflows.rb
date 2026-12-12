@@ -860,6 +860,21 @@ end
   end
 end
 
+# 11. db-tools backup/restore scripts must not enable shell tracing (secret leak guard)
+%w[backup.sh restore.sh].each do |script_name|
+  script_path = ROOT.join('scripts', script_name)
+  assert(script_path.exist?, "scripts/#{script_name} must exist")
+  next unless script_path.exist?
+
+  content = script_path.read
+  assert(content.match?(/^set -eu\b/), "scripts/#{script_name} must use set -eu")
+  assert(
+    !content.match?(/^set\s+-[a-zA-Z]*[xv][a-zA-Z]*/) &&
+      !content.match?(/^set\s+-o\s+(xtrace|verbose)\b/),
+    "scripts/#{script_name} must not enable shell tracing (-x/-v/xtrace/verbose)"
+  )
+end
+
 if $failures.empty?
   puts 'ALL WORKFLOW TESTS PASSED'
   exit 0
