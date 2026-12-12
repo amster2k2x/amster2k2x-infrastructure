@@ -1,5 +1,5 @@
 #!/bin/sh
-set -euxv
+set -eu
 
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
 
