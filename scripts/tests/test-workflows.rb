@@ -399,9 +399,15 @@ if prod_nodes_data
   assert_equal('self-hosted', deploy_canary['runs-on'], 'deploy-canary runs-on')
   assert_equal(10, deploy_canary['timeout-minutes'], 'deploy-canary timeout-minutes')
   assert(deploy_canary['environment'].nil?, 'deploy-canary must not have environment gate (auto-deploy)')
-  canary_ssh = deploy_canary.dig('steps')&.find { |s| s['id'] == 'deploy' }&.dig('run').to_s
+  canary_deploy_step = deploy_canary.dig('steps')&.find { |s| s['id'] == 'deploy' }
+  canary_ssh = canary_deploy_step&.dig('run').to_s
   assert(canary_ssh.include?('PROD_NODE_01_HOST'), 'deploy-canary must target PROD_NODE_01_HOST')
-  assert(canary_ssh.include?("inputs.image_tag || 'latest'"), 'deploy-canary must fallback image_tag to latest')
+  assert_equal(
+    "${{ inputs.image_tag || 'latest' }}",
+    canary_deploy_step&.dig('env', 'IMAGE_TAG'),
+    'deploy-canary must pass IMAGE_TAG via env with latest fallback'
+  )
+  assert(!canary_ssh.include?('inputs.image_tag'), 'deploy-canary must not interpolate inputs.image_tag in run:')
   canary_upload = deploy_canary.dig('steps')&.find { |s| s['uses']&.start_with?('actions/upload-artifact@') }
   assert_equal('node-result-node-01', canary_upload&.dig('with', 'name'), 'deploy-canary upload artifact name')
 
@@ -425,8 +431,14 @@ if prod_nodes_data
     { 'node' => 'node-03', 'host_secret' => 'PROD_NODE_03_HOST' }
   ]
   assert_equal(expected_wave2, deploy_wave2.dig('strategy', 'matrix', 'include'), 'deploy-wave-2 matrix')
-  wave2_ssh = deploy_wave2.dig('steps')&.find { |s| s['id'] == 'deploy' }&.dig('run').to_s
-  assert(wave2_ssh.include?("inputs.image_tag || 'latest'"), 'deploy-wave-2 must fallback image_tag to latest')
+  wave2_deploy_step = deploy_wave2.dig('steps')&.find { |s| s['id'] == 'deploy' }
+  wave2_ssh = wave2_deploy_step&.dig('run').to_s
+  assert_equal(
+    "${{ inputs.image_tag || 'latest' }}",
+    wave2_deploy_step&.dig('env', 'IMAGE_TAG'),
+    'deploy-wave-2 must pass IMAGE_TAG via env with latest fallback'
+  )
+  assert(!wave2_ssh.include?('inputs.image_tag'), 'deploy-wave-2 must not interpolate inputs.image_tag in run:')
 
   notify_wave2 = jobs['notify-wave-2'] || {}
   assert_equal(['deploy-wave-2'], Array(notify_wave2['needs']), 'notify-wave-2 needs')
@@ -449,8 +461,14 @@ if prod_nodes_data
     { 'node' => "node-#{num}", 'host_secret' => "PROD_NODE_#{num}_HOST" }
   end
   assert_equal(expected_fleet, deploy_fleet.dig('strategy', 'matrix', 'include'), 'deploy-fleet matrix')
-  fleet_ssh = deploy_fleet.dig('steps')&.find { |s| s['id'] == 'deploy' }&.dig('run').to_s
-  assert(fleet_ssh.include?("inputs.image_tag || 'latest'"), 'deploy-fleet must fallback image_tag to latest')
+  fleet_deploy_step = deploy_fleet.dig('steps')&.find { |s| s['id'] == 'deploy' }
+  fleet_ssh = fleet_deploy_step&.dig('run').to_s
+  assert_equal(
+    "${{ inputs.image_tag || 'latest' }}",
+    fleet_deploy_step&.dig('env', 'IMAGE_TAG'),
+    'deploy-fleet must pass IMAGE_TAG via env with latest fallback'
+  )
+  assert(!fleet_ssh.include?('inputs.image_tag'), 'deploy-fleet must not interpolate inputs.image_tag in run:')
 
   all_nodes = [{ 'node' => 'node-01', 'host_secret' => 'PROD_NODE_01_HOST' }] +
               Array(deploy_wave2.dig('strategy', 'matrix', 'include')) +
@@ -649,6 +667,109 @@ if apps_tpl_data
     end
   end
 end
+
+# 9. Version & image_tag validation (shell injection hardening)
+TAG_REGEX = '^[0-9A-Za-z_][0-9A-Za-z._-]{0,127}$'
+
+%w[deploy-prod-apps-template.yml deploy-prod-sub.yml deploy-prod-nodes.yml].each do |wf_name|
+  _raw, data = load_workflow(wf_name)
+  next unless data
+
+  (data['jobs'] || {}).each do |job_name, job|
+    (job['steps'] || []).each_with_index do |step, idx|
+      run_script = step['run'].to_s
+      assert(
+        !run_script.include?('inputs.image_tag'),
+        "#{wf_name} job #{job_name} step #{idx}: must not interpolate inputs.image_tag in run:"
+      )
+    end
+  end
+end
+
+_build_tpl_raw, build_tpl_data = load_workflow('build-and-push-template.yml')
+if build_tpl_data
+  %w[prepare merge-manifests].each do |job_name|
+    ver_step = build_tpl_data.dig('jobs', job_name, 'steps')&.find { |s| s['id'] == 'get-version' }
+    ver_run = ver_step&.dig('run').to_s
+    assert(
+      ver_run.include?(TAG_REGEX) && ver_run.include?('"null"'),
+      "build-and-push-template.yml #{job_name} get-version must validate VERSION with OCI tag regex and reject null"
+    )
+  end
+
+  inspect_step = build_tpl_data.dig('jobs', 'merge-manifests', 'steps')&.find { |s| s['name'] == 'Inspect' }
+  assert(!inspect_step.nil?, 'build-and-push-template.yml merge-manifests must have Inspect step')
+  if inspect_step
+    assert(
+      !inspect_step['run'].to_s.include?('steps.get-version.outputs.version'),
+      'build-and-push-template.yml Inspect must not interpolate steps.get-version.outputs.version in run:'
+    )
+    assert_equal(
+      '${{ steps.get-version.outputs.version }}',
+      inspect_step.dig('env', 'VERSION'),
+      'build-and-push-template.yml Inspect must pass VERSION via env'
+    )
+    assert_equal(
+      '${{ inputs.image }}',
+      inspect_step.dig('env', 'IMAGE'),
+      'build-and-push-template.yml Inspect must pass IMAGE via env'
+    )
+  end
+end
+
+_fe_raw, fe_data = load_workflow('build-and-push-rw-frontend.yml')
+if fe_data
+  fe_ver_step = fe_data.dig('jobs', 'build-frontend', 'steps')&.find { |s| s['id'] == 'get-version' }
+  fe_ver_run = fe_ver_step&.dig('run').to_s
+  assert(
+    fe_ver_run.include?(TAG_REGEX) && fe_ver_run.include?('"null"'),
+    'build-and-push-rw-frontend.yml get-version must validate VERSION with OCI tag regex and reject null'
+  )
+end
+
+{
+  'deploy-prod-apps-template.yml' => 'blue-green-deploy',
+  'deploy-prod-sub.yml' => 'deploy-sub'
+}.each do |wf_name, job_name|
+  _raw, data = load_workflow(wf_name)
+  next unless data
+
+  validate_step = data.dig('jobs', job_name, 'steps')&.first
+  assert_equal('Validate image_tag', validate_step&.dig('name'), "#{wf_name} #{job_name} first step must validate image_tag")
+  assert(
+    validate_step&.dig('run').to_s.include?(TAG_REGEX),
+    "#{wf_name} #{job_name} Validate image_tag must use OCI tag regex"
+  )
+  assert_equal(
+    "${{ inputs.image_tag || 'latest' }}",
+    validate_step&.dig('env', 'IMAGE_TAG'),
+    "#{wf_name} #{job_name} Validate image_tag must read IMAGE_TAG from env"
+  )
+end
+
+if prod_nodes_data
+  %w[deploy-canary deploy-wave-2 deploy-fleet].each do |job_name|
+    dep_step = prod_nodes_data.dig('jobs', job_name, 'steps')&.find { |s| s['id'] == 'deploy' }
+    assert(
+      dep_step&.dig('run').to_s.include?(TAG_REGEX),
+      "deploy-prod-nodes.yml #{job_name} deploy step must validate IMAGE_TAG with OCI tag regex"
+    )
+  end
+end
+
+# Behavioral bash check of the exact validation regex
+%w[latest 1.4.2 v2.0.0-rc.1 abc_123].each do |valid_tag|
+  ok = system('bash', '-c', '[[ "$1" =~ ^[0-9A-Za-z_][0-9A-Za-z._-]{0,127}$ ]]', '_', valid_tag)
+  assert(ok, "OCI tag regex must accept valid tag #{valid_tag.inspect}")
+end
+
+['', '-flag', '1.0.0; id', '$(whoami)', '`id`', '1.0.0 2.0.0', "1.0.0\n2.0.0"].each do |bad_tag|
+  ok = system('bash', '-c', '[[ "$1" =~ ^[0-9A-Za-z_][0-9A-Za-z._-]{0,127}$ ]]', '_', bad_tag)
+  assert(!ok, "OCI tag regex must reject invalid tag #{bad_tag.inspect}")
+end
+
+ver_null_ok = system('bash', '-c', '[[ -n "$1" && "$1" != "null" && "$1" =~ ^[0-9A-Za-z_][0-9A-Za-z._-]{0,127}$ ]]', '_', 'null')
+assert(!ver_null_ok, 'Version validation must reject literal "null"')
 
 if $failures.empty?
   puts 'ALL WORKFLOW TESTS PASSED'

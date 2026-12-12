@@ -86,6 +86,15 @@ jobs:
       deployed_slot: ${{ steps.swap.outputs.deployed_slot }}
       rolled_back: ${{ steps.rollback.outputs.rolled_back }}
     steps:
+      - name: Validate image_tag
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag || 'latest' }}
+        run: |
+          if [[ ! "$IMAGE_TAG" =~ ^[0-9A-Za-z_][0-9A-Za-z._-]{0,127}$ ]]; then
+            echo "::error::Invalid image_tag (allowed: [0-9A-Za-z._-], max 128 chars)"
+            exit 1
+          fi
+
       - name: Checkout gha-workflows (for scripts)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -130,18 +139,22 @@ jobs:
             "/tmp/reregister-telegram-webhook.sh snapshot ${{ inputs.service_name }}-${{ steps.current-slot.outputs.active }} /tmp/tg-webhook-${{ inputs.service_name }}.json"
 
       - name: Pull new image on VPS
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag || 'latest' }}
         run: |
           ssh deploy@${{ secrets[inputs.ssh_host_secret] }} \
             "cd ${{ inputs.deploy_dir }} && \
-            IMAGE_TAG=${{ inputs.image_tag }} \
+            IMAGE_TAG=${IMAGE_TAG} \
              docker compose -f ${{ inputs.compose_file }} \
                pull ${{ inputs.service_name }}-${{ steps.current-slot.outputs.target }}"
 
       - name: Start inactive slot with new image
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag || 'latest' }}
         run: |
           ssh deploy@${{ secrets[inputs.ssh_host_secret] }} \
             "cd ${{ inputs.deploy_dir }} && \
-             IMAGE_TAG=${{ inputs.image_tag }} \
+             IMAGE_TAG=${IMAGE_TAG} \
              docker compose -f ${{ inputs.compose_file }} \
                up -d --no-deps \
                ${{ inputs.service_name }}-${{ steps.current-slot.outputs.target }}"
@@ -180,11 +193,13 @@ jobs:
 
       - name: Stop old slot
         if: steps.swap.outcome == 'success'
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag || 'latest' }}
         run: |
           PREV_SLOT=${{ steps.current-slot.outputs.active }}
           ssh deploy@${{ secrets[inputs.ssh_host_secret] }} \
             "cd ${{ inputs.deploy_dir }} && \
-            IMAGE_TAG=${{ inputs.image_tag }} docker compose -f ${{ inputs.compose_file }} \
+            IMAGE_TAG=${IMAGE_TAG} docker compose -f ${{ inputs.compose_file }} \
               stop ${{ inputs.service_name }}-${{ steps.current-slot.outputs.active }}"
           echo "✅ Stopped old slot: ${PREV_SLOT}"
 

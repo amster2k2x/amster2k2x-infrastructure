@@ -48,10 +48,16 @@ jobs:
 
       - name: Deploy node-01 (canary)
         id: deploy
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag || 'latest' }}
         run: |
+          if [[ ! "$IMAGE_TAG" =~ ^[0-9A-Za-z_][0-9A-Za-z._-]{0,127}$ ]]; then
+            echo "::error::Invalid image_tag (allowed: [0-9A-Za-z._-], max 128 chars)"
+            exit 1
+          fi
           ssh deploy@${{ secrets.PROD_NODE_01_HOST }} \
             "cd /opt/remnanode && \
-             export IMAGE_TAG=${{ inputs.image_tag || 'latest' }} && \
+             export IMAGE_TAG=${IMAGE_TAG} && \
              docker compose pull remnanode && \
              docker compose up -d --no-deps --force-recreate remnanode"
 
@@ -92,7 +98,9 @@ jobs:
     runs-on: ubuntu-latest
     environment: prod-nodes-wave-2
     steps:
-      - run: echo "Wave 2 approved by ${{ github.actor }} — deploying node-02 and node-03 (tag ${{ inputs.image_tag || 'latest' }})"
+      - env:
+          IMAGE_TAG: ${{ inputs.image_tag || 'latest' }}
+        run: echo "Wave 2 approved by ${{ github.actor }} — deploying node-02 and node-03 (tag ${IMAGE_TAG})"
 
   deploy-wave-2:
     needs: approve-wave-2
@@ -118,10 +126,16 @@ jobs:
 
       - name: Deploy ${{ matrix.node }}
         id: deploy
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag || 'latest' }}
         run: |
+          if [[ ! "$IMAGE_TAG" =~ ^[0-9A-Za-z_][0-9A-Za-z._-]{0,127}$ ]]; then
+            echo "::error::Invalid image_tag (allowed: [0-9A-Za-z._-], max 128 chars)"
+            exit 1
+          fi
           ssh deploy@${{ secrets[matrix.host_secret] }} \
             "cd /opt/remnanode && \
-             export IMAGE_TAG=${{ inputs.image_tag || 'latest' }} && \
+             export IMAGE_TAG=${IMAGE_TAG} && \
              docker compose pull remnanode && \
              docker compose up -d --no-deps --force-recreate remnanode"
 
@@ -162,7 +176,9 @@ jobs:
     runs-on: ubuntu-latest
     environment: prod-nodes-fleet
     steps:
-      - run: echo "Fleet rollout approved by ${{ github.actor }} — deploying node-04..node-12 (tag ${{ inputs.image_tag || 'latest' }})"
+      - env:
+          IMAGE_TAG: ${{ inputs.image_tag || 'latest' }}
+        run: echo "Fleet rollout approved by ${{ github.actor }} — deploying node-04..node-12 (tag ${IMAGE_TAG})"
 
   deploy-fleet:
     needs: approve-fleet
@@ -202,10 +218,16 @@ jobs:
 
       - name: Deploy ${{ matrix.node }}
         id: deploy
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag || 'latest' }}
         run: |
+          if [[ ! "$IMAGE_TAG" =~ ^[0-9A-Za-z_][0-9A-Za-z._-]{0,127}$ ]]; then
+            echo "::error::Invalid image_tag (allowed: [0-9A-Za-z._-], max 128 chars)"
+            exit 1
+          fi
           ssh deploy@${{ secrets[matrix.host_secret] }} \
             "cd /opt/remnanode && \
-             export IMAGE_TAG=${{ inputs.image_tag || 'latest' }} && \
+             export IMAGE_TAG=${IMAGE_TAG} && \
              docker compose pull remnanode && \
              docker compose up -d --no-deps --force-recreate remnanode"
 

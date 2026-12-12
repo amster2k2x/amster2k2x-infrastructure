@@ -70,6 +70,10 @@ jobs:
         id: get-version
         run: |
           VERSION=$(jq -r '.version' ./package.json)
+          if [[ -z "$VERSION" || "$VERSION" == "null" || ! "$VERSION" =~ ^[0-9A-Za-z_][0-9A-Za-z._-]{0,127}$ ]]; then
+            echo "::error::Invalid version extracted from version file"
+            exit 1
+          fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Set up Node.js
