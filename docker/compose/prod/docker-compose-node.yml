@@ -3,7 +3,7 @@ x-env: &env
 
 services:
   remnanode:
-    image: remnawave/node:${IMAGE_TAG:-latest}
+    image: sammosdev/remnawave-node:${IMAGE_TAG:-latest}
     container_name: remnanode
     hostname: remnanode
     <<: *env
